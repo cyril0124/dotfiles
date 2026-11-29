@@ -74,7 +74,7 @@ def process_start_time(pid: int) -> str:
     return fields_after_command[22 - 3]
 
 
-def session_handle(state, expected_processes=None):
+def session_handle(state, expected_processes=None, *, clean_stale=True):
     if not state.exists():
         return None
     record = json.loads(state.read_text())
@@ -84,7 +84,8 @@ def session_handle(state, expected_processes=None):
     if record["host"] != HOST:
         raise RuntimeError(f"session was opened on {record['host']}; run the command there")
     if record["boot"] != BOOT_ID.read_text().strip():
-        state.unlink()
+        if clean_stale:
+            state.unlink(missing_ok=True)
         return None
 
     handle = None
@@ -100,7 +101,8 @@ def session_handle(state, expected_processes=None):
         raise
     if handle is not None:
         os.close(handle)
-    state.unlink()
+    if clean_stale:
+        state.unlink(missing_ok=True)
     return None
 
 
@@ -276,6 +278,25 @@ def manage(action, project, directory, requested_port, expected_processes, passw
         # Fail before stopping a session that could not be restarted on that port.
         blocking_listeners(requested_port)
     handle = session_handle(state, expected_processes)
+    if action == "restart":
+        if handle is None:
+            raise RuntimeError("session changed; refresh the Dashboard")
+        try:
+            port = ready_port(handle, log, 0)
+            stop(handle)
+            state.unlink()
+        finally:
+            os.close(handle)
+        handle = start(project, directory, state, port)
+        try:
+            ready_port(handle, log, START_TIMEOUT)
+        except (RuntimeError, OSError):
+            stop(handle)
+            state.unlink(missing_ok=True)
+            raise
+        finally:
+            os.close(handle)
+        return True
     if handle is not None and force:
         try:
             stop_forced(handle)
@@ -397,21 +418,27 @@ def discover_sessions() -> dict[Path, set[tuple[int, str]]]:
     return processes_by_launcher
 
 
-def close_all() -> int:
+def close_all_sessions(*, report=False):
     stopped = 0
     failed = 0
     for directory, processes in sorted(discover_sessions().items()):
         project, slug = directory.parent.parent, directory.name
-        print(f"PROJECT={project}\nLAUNCHER_DIR={directory}", flush=True)
+        if report:
+            print(f"PROJECT={project}\nLAUNCHER_DIR={directory}", flush=True)
         try:
             if manage_project("close", project, expected_processes=processes, slug=slug):
                 stopped += 1
         except SESSION_ERRORS as error:
             print(f"ERROR: {directory}: {error}", file=sys.stderr)
             failed += 1
-    print(f"SESSIONS_STOPPED={stopped}")
-    print(f"SESSIONS_FAILED={failed}")
-    return int(failed > 0)
+    return {"stopped": stopped, "failed": failed}
+
+
+def close_all() -> int:
+    result = close_all_sessions(report=True)
+    print(f"SESSIONS_STOPPED={result['stopped']}")
+    print(f"SESSIONS_FAILED={result['failed']}")
+    return int(result['failed'] > 0)
 
 
 def main():
@@ -441,14 +468,33 @@ def main():
 
     os.umask(0o077)
     if args.action == "close-all":
-        return close_all()
+        from dashboard import lifecycle_lock, stop_dashboard
+
+        with lifecycle_lock():
+            result = close_all()
+            if not result:
+                stop_dashboard()
+            return result
     if args.slug is not None:
         if not SLUG.fullmatch(args.slug):
             parser.error("--slug must start with a letter or digit and contain only letters, digits, dots, underscores or hyphens")
         if args.slug in RESERVED_NAMES:
             parser.error(f"--slug {args.slug!r} is reserved for launcher file names")
-    force = getattr(args, "force", False)
-    manage_project(args.action, args.project, port, password=password, slug=args.slug, force=force)
+    if args.action != "open":
+        manage_project(args.action, args.project, slug=args.slug)
+        return 0
+
+    from dashboard import dashboard_port, lifecycle_lock
+
+    with lifecycle_lock():
+        manage_project("open", args.project, port, password=password, slug=args.slug, force=args.force)
+        try:
+            port = dashboard_port()
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"Dashboard unavailable: {error}", file=sys.stderr)
+        else:
+            print(f"DASHBOARD=http://127.0.0.1:{port}")
+            print(f"DASHBOARD_SSH=ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} {shlex.quote(f'{getpass.getuser()}@{HOST}')}")
 
 
 if __name__ == "__main__":
