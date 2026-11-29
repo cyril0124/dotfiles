@@ -45,11 +45,13 @@ Cite rule numbers in review comments, for example, `violates 20`.
 
 ## Comments
 
-18. Comment what code leaves unclear: intent, assumptions, invariants, units, trade-offs, side effects, or failures. Remove restatements. Use one line for a missing routine contract. Label phases only where names and layout leave their purpose unclear.
+18. Comment only what code leaves unclear: intent, assumptions, invariants, units, trade-offs, side effects, or failures. State missing routine contracts in one line. Label phases only when their purpose is unclear.
 19. Name the scenario in test comments. For checks, state the protocol or interface fact that makes the check valid. Mention a mask, buffer, or source location only when it helps explain that fact.
 20. Name sections by purpose. Omit decorative markers, ordinal labels, and generated-sounding text.
 21. Use digits for counts, sizes, offsets, and indexes in comments and prose.
 22. Update comments with the code. Use one comment language per file and retain any established non-English convention.
+
+Further reading: [PostHog’s Writing code comments](https://www.skills.sh/posthog/posthog/writing-code-comments).
 
 ## Consistency
 
