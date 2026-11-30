@@ -203,6 +203,7 @@ def print_running(project, directory, port):
         "ssh", "-N", "-L", f"127.0.0.1:{port}:127.0.0.1:{port}", f"{getpass.getuser()}@{HOST}",
     ])
     print("STATUS=running")
+    print(f"PROJECT={project}")
     print(f"PORT={port}")
     print(f"BROWSER=http://127.0.0.1:{port}/?{query}")
     print(f"SSH={tunnel}")

@@ -5,7 +5,7 @@ description: Use when asked to open a project directory in browser-based VS Code
 
 # Code Server
 
-Run `scripts/code-server.py` (path relative to this skill) by absolute path on the Linux host that holds the project. Use the requested project directory, or the current directory for "open the current project". Ask for a path when the project cannot be identified.
+Run `scripts/code-server.py` (path relative to this skill) by absolute path on the Linux host that holds the project. For "open the current project", pass the shell's working directory (`pwd`); an enclosing repository root is not the current directory. Use the directory the user names otherwise, and ask for a path when the project cannot be identified.
 
 | Request | Command |
 | --- | --- |
