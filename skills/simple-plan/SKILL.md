@@ -59,6 +59,8 @@ Match the user's language in prose. Keep the section order and step fields below
 ### Implementation Approach
 <How the implementation delivers the goal while preserving affected behavior and cost.>
 
+When the implementation adds or deletes files, include a tree view of the affected directory changes here. The tree view must cover every added and deleted path.
+
 ```text
 <Concise ASCII visual: for UI/layout/CLI screens, preview the changed surface.
 Otherwise show the relevant flow, layers, or touch points.>
