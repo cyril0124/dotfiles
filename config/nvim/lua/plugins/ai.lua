@@ -12,7 +12,7 @@ do
         enabled = os.getenv("CODESTRAL_API_KEY") ~= nil
         provider_option = "codestral"
 
-        -- `codestral` is free to use, so feel freeto remove the throttle and debounce
+        -- `codestral` is free to use, so feel free to remove the throttle and debounce
         throttle = 100
         debounce = 100
         context_window = context_window * 2
@@ -31,10 +31,12 @@ return {
         enabled = enabled,
         event = "BufReadPre",
         opts = {
-            -- virtual_text = {
-            --     -- auto_trigget_ft = { "lua" },
+            -- virtualtext = {
+            --     auto_trigger_ft = { "lua" },
             --     keymap = {
             --         accept = "<Tab>",
+            --         accept_line = "<A-a>",
+            --         accept_word = "<A-w>",
             --         prev = "<A-[>",
             --         next = "<A-]>",
             --         dismiss = "<A-e>",
@@ -52,7 +54,7 @@ return {
             blink = { enable_auto_complete = false },
             cmp = { enable_auto_complete = false },
 
-            request_timeout = 2,
+            request_timeout = 5,
             n_completions = 3,
 
             -- the maximum total characters of the context before and after the cursor
@@ -79,6 +81,4 @@ return {
             },
         }
     },
-    { 'nvim-lua/plenary.nvim' },
-
 }
