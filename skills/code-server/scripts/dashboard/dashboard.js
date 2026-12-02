@@ -5,6 +5,7 @@ const closeAll = document.querySelector('#close-all');
 const closeAndStop = document.querySelector('#close-and-stop');
 const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 let busy = false;
+let refreshRequest;
 let stopped = false;
 let signature;
 let sessionCount = 0;
@@ -84,27 +85,27 @@ async function loadSessions(message) {
 }
 
 async function refreshSessions(manual = false) {
-  if (busy || stopped) return;
-  busy = true;
-  updateButtons();
+  if (busy || stopped || refreshRequest) return refreshRequest;
   if (manual) status.textContent = 'Refreshing…';
-  try {
-    await loadSessions(manual ? '' : undefined);
-  } catch (error) {
-    refreshFailed = true;
-    status.textContent = error.message;
-  } finally {
-    busy = false;
-    updateButtons();
-  }
+  refreshRequest = loadSessions(manual ? '' : undefined)
+    .catch(error => {
+      refreshFailed = true;
+      status.textContent = error.message;
+    })
+    .finally(() => {
+      refreshRequest = undefined;
+      updateButtons();
+    });
+  return refreshRequest;
 }
 
 async function changeSession(route, prompt, message) {
   if (busy || stopped || !window.confirm(prompt)) return;
   busy = true;
   updateButtons();
-  status.textContent = 'Working…';
   try {
+    await refreshRequest;
+    status.textContent = 'Working…';
     const response = await fetch(route, {method: 'POST'});
     if (!response.ok) throw new Error(await response.text() || 'The session action failed.');
     if (response.status === 200) {

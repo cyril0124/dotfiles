@@ -8,6 +8,7 @@ let hasWindows = false;
 let previousInventory;
 let refreshTimer;
 let refreshing = false;
+let pendingManualRefresh = false;
 let changingWindow = false;
 const compactLayout = matchMedia('(max-width: 38rem)');
 
@@ -134,29 +135,34 @@ function render(inventory) {
 }
 
 async function refresh(manual = false) {
+  if (changingWindow) return;
+  if (refreshing) {
+    pendingManualRefresh ||= manual;
+    return;
+  }
   clearTimeout(refreshTimer);
+  pendingManualRefresh = false;
   refreshing = true;
-  refreshButton.disabled = true;
-  closeButton.disabled = true;
-  stopButton.disabled = true;
   if (manual) status.textContent = 'Refreshing windows…';
   try {
     const url = manual ? 'windows.json?refresh=1' : 'windows.json';
     const response = await fetch(url, {cache: 'no-store'});
     if (!response.ok) throw new Error(response.status);
     const inventory = await response.json();
+    if (changingWindow || pendingManualRefresh) return;
     render(inventory);
     hasWindows = inventory.some(session => session.windows.length > 0);
     status.textContent = hasWindows ? '' : 'No running windows.';
   } catch {
-    hasWindows = false;
     status.textContent = 'Could not refresh windows. Retrying…';
   } finally {
     refreshing = false;
     refreshButton.disabled = changingWindow;
     closeButton.disabled = changingWindow || !hasWindows;
     stopButton.disabled = changingWindow;
-    if (!changingWindow) refreshTimer = setTimeout(refresh, 2000);
+    if (!changingWindow) {
+      refreshTimer = setTimeout(() => refresh(pendingManualRefresh), pendingManualRefresh ? 0 : 2000);
+    }
   }
 }
 
@@ -177,7 +183,7 @@ async function changeWindow(uuid, id, action) {
     closeStatus.textContent = error.message;
   } finally {
     changingWindow = false;
-    if (!refreshing) await refresh(true);
+    await refresh(true);
   }
 }
 
