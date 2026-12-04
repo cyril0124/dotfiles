@@ -5,8 +5,8 @@ min_herdr_version = "0.9.5"
 platforms = ["linux", "macos"]
 
 [[startup]]
-command = ["python3", "badge.py"]
+command = ["./pane-focus-badge"]
 
 [[events]]
 on = "pane.focused"
-command = ["python3", "badge.py"]
+command = ["./pane-focus-badge"]

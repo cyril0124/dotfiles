@@ -221,17 +221,18 @@ install_dotfiles () {
     install_herdr_plugins
 }
 
-# Build the C++ tab-goto picker when a compiler exists; without one the
-# plugin's run.sh falls back to the Python version.
-build_tab_goto_cpp () {
-    local dir="$DOTFILES_ROOT/config/herdr/tab-goto-cpp"
-    [ -d "$dir" ] || return 0
-
-    if (cd "$dir" && sh ./build.sh >/dev/null 2>&1); then
-        success 'built herdr tab-goto (c++)'
-    else
-        info 'build failed; herdr tab-goto (c++) will fall back to python'
-    fi
+# Build native C++ Herdr plugins when a compiler exists.
+build_herdr_native_plugins () {
+    local rel dir
+    for rel in config/herdr/tab-goto-cpp config/herdr/pane-focus-wrap config/herdr/pane-focus-badge; do
+        dir="$DOTFILES_ROOT/$rel"
+        [ -d "$dir" ] && [ -f "$dir/build.sh" ] || continue
+        if (cd "$dir" && sh ./build.sh >/dev/null 2>&1); then
+            success "built herdr plugin $rel"
+        else
+            info "build failed for $rel"
+        fi
+    done
 }
 
 install_herdr_plugins () {
@@ -245,7 +246,7 @@ install_herdr_plugins () {
         return 0
     fi
 
-    build_tab_goto_cpp
+    build_herdr_native_plugins
 
     info 'installing herdr plugins from config/herdr/plugins.txt'
 

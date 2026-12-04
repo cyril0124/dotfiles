@@ -1,0 +1,30 @@
+id = "local.pane-focus-wrap"
+name = "Pane Focus Wrap"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Spatial pane focus with unzoom and wrap, native C++ for low latency."
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "left"
+title = "Focus pane left (wrap)"
+contexts = ["pane", "workspace"]
+command = ["./pane-focus-wrap", "left"]
+
+[[actions]]
+id = "down"
+title = "Focus pane down (wrap)"
+contexts = ["pane", "workspace"]
+command = ["./pane-focus-wrap", "down"]
+
+[[actions]]
+id = "up"
+title = "Focus pane up (wrap)"
+contexts = ["pane", "workspace"]
+command = ["./pane-focus-wrap", "up"]
+
+[[actions]]
+id = "right"
+title = "Focus pane right (wrap)"
+contexts = ["pane", "workspace"]
+command = ["./pane-focus-wrap", "right"]
