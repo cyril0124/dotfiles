@@ -6,27 +6,30 @@ disable-model-invocation: true
 
 # Review
 
-Review only user-specified content. Findings evidence-based, actionable, concise.
+Read-only: never edit files or mutate repo state. Review only user-specified content; findings evidence-based, actionable, concise.
 
 ## Workflow
 
 1. Identify review target: diff, file, pasted content, document, plan. Record contents + in-scope items not reviewed (binary, generated, lock file, vendored, oversized) + reason each.
-2. Inspect for real issues only. Never invent findings to fill the report.
-3. Admit a candidate issue only when it passes every gate below. Drop any candidate that fails one, even when it looks real.
-   - Concrete impact: name the specific affected code path. No speculation.
+2. Gather context before judging: read surrounding code, direct callers/definitions, tests, and applicable `AGENTS.md`, `CLAUDE.md`, or `REVIEW.md` rules. Context informs judgment; never report issues outside the review target.
+3. Inspect for real issues only; never invent findings to fill the report.
+   - Code / diffs: trace every value introduced across a boundary (event, message, command, enum variant, config key, IPC payload, queue item) to its consuming dispatch point (switch, router, handler registry, filter chain); silent drop or no-op = issue.
+   - Documents / plans: check internal contradictions, missing failure or rollback paths, unstated prerequisites, and broken step-to-step handoffs.
+4. Admit a candidate issue only when it passes every gate below. Drop any candidate that fails one, even when it looks real.
+   - Concrete impact: name the specific affected code path or failure mode. No speculation.
    - Actionable: a discrete fix exists, not "consider improving X".
    - Unintentional: not a deliberate design choice.
    - Introduced by the reviewed content: pre-existing issues out of scope.
    - No unstated assumptions: none about the codebase or the author's intent.
    - Proportionate rigor: fix does not demand rigor absent elsewhere in the codebase.
-4. Trace every value reviewed content introduces across a boundary — event, message, command, enum variant, config key, IPC payload, queue item. Find its consuming dispatch point (switch, router, handler registry, filter chain); confirm it handles the new value. Silent drop or no-op = issue.
-5. Severity by impact:
+5. Verify each surviving candidate before writing the report: re-read the exact target lines and surrounding context in the current turn and try to falsify the claim (existing guards, caller constraints, tests, intent comments). Drop any finding whose trigger scenario or freshly read quote cannot be confirmed.
+6. Severity by impact:
    - `Critical`: security risk, data loss, crash, broken core behavior, production-blocking failure.
    - `Major`: real bug, incorrect behavior, significant maintainability risk, meaningful performance issue.
    - `Minor`: small correctness edge case, naming, readability, style, low-risk maintainability issue.
-6. Every issue: exact evidence from visible content, file path + line number when available. Diff or patch: cited line range must intersect a changed hunk.
-7. Smallest focused fix per issue: unified diff for code; rewrite or added text for docs, plans, pasted prose. No safe fix → say so, omit fake patch.
-8. Explanations in the user's language; identifiers, code, diffs in original language.
+7. Every issue: exact evidence from freshly read visible content, file path + line number when available. Diff or patch: cited line range must intersect a changed hunk.
+8. Smallest focused fix per issue: unified diff for code; rewrite or added text for docs, plans, pasted prose. No safe fix → say why, omit fake patch.
+9. Explanations in the user's language; identifiers, code, diffs in original language.
 
 ## Large Reviews
 
@@ -45,10 +48,10 @@ Issues exist → reviewed content summary first, then this format per issue. ID 
 ### R-001 <Critical|Major|Minor>: <short title> (`path/to/file.ext:<line>`)
 
 #### Problem
-<technical problem description based on the evidence.>
+<technical problem description + concrete trigger input/scenario based on the evidence.>
 
 #### Plain Explanation
-<same issue explained so a middle school student can understand it, using simple non-jargon language.>
+<optional: include for non-obvious `Critical`/`Major` issues or when requested; explain in plain, non-jargon language.>
 
 #### Fix
 <why this fix resolves the issue.>
@@ -67,6 +70,10 @@ For non-code targets, replace the diff block with a short rewrite or added text 
 <file path and line number plus the relevant original snippet; for pasted content, use a locatable section or quoted snippet.>
 ````
 
+Issue entry rules:
+- One minimal fix per issue; never combine unrelated fixes into one block.
+- Include `path:line` in the heading when available; code diff hunks must carry line numbers in `@@`.
+
 After all issues, end with summary table of every finding:
 
 ```md
@@ -81,11 +88,11 @@ After all issues, end with summary table of every finding:
 
 Summary table rules:
 - Include every issue, same order as IDs.
-- `One-liner` = one short sentence of the problem only; no fix, no evidence, no path.
+- `One-liner` = one short sentence of the problem only, in the user's language; no fix, no evidence, no path.
 - Table headers stay English even when the rest of the report is not.
 - No issues found → omit summary table.
 
-No issues found:
+No issues found (if `Coverage` lists any skipped in-scope item, replace the first line with `No issues found in reviewed scope (partial review).`):
 
 ```md
 No issues found.
@@ -94,22 +101,12 @@ Reviewed: <target summary>
 Coverage: <what was reviewed, then every item in scope that was not reviewed as `path (reason)`; write `none` when nothing was skipped.>
 ```
 
-## Fix Rules
-
-- One fix per issue, minimal, focused on that issue only.
-- Never combine unrelated fixes into one fix block.
-- Unified diff for code. Short rewrite or added text for documents, plans, pasted prose.
-- Issue heading: ID (`R-001`, `R-002`, ...) first, then severity, title, `path:line` when available.
-- Every issue must have an `Evidence` field: file path + line number + relevant original snippet; pasted content → locatable section or quoted snippet.
-- Code diff hunks must carry line numbers in the `@@` header.
-- No safe fix → say why, omit the patch. Never invent an approximate diff.
-
 ## Common Pitfalls
 
 - Never report an issue without visible evidence from the reviewed content.
 - Never report a style preference as an issue unless it affects readability, maintenance, or consistency.
 - Never repeat one root cause across multiple severities.
-- Never review unrelated files or code paths not in scope.
+- Never report issues in unrelated files or code paths outside the review target (reading them for context is fine).
 - Never silently drop part of the target: every unreviewed file or section must appear in `Coverage` with its reason.
 - Diff or patch: never cite a line range that does not touch a changed hunk.
 - Never force a unified diff onto non-code targets; never invent approximate diffs when the fix is unsafe or unclear.
