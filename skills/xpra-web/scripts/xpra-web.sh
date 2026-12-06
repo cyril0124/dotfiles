@@ -357,6 +357,20 @@ requested_transport() {
 }
 
 session_start_args() {
+  # xpra info middle-truncates long argv lines with " .. ". Read the full cmdline
+  # from procfs when available so long password and SSL paths stay intact.
+  local pid=""
+  pid=$(server_pid "$1" 2>/dev/null || true)
+  if [[ $pid =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ]; then
+    local arg out=""
+    while IFS= read -r -d '' arg; do
+      out+="'$arg', "
+    done < "/proc/$pid/cmdline"
+    if [ -n "$out" ]; then
+      printf 'argv=%s\n' "${out%, }"
+      return 0
+    fi
+  fi
   # Xpra 7 reports argv at the top level. Older sessions use server.argv.
   xpra_info "$1" | grep -m1 -E '^(server\.)?argv=' || true
 }
@@ -659,12 +673,18 @@ ensure_session_locked() {
     bind_opt="$HOST:$PORT,auth=file,filename=$password_file"
     info "starting xpra session $display on $HOST:$PORT (password in $password_file)"
   fi
-  if ! "$XPRA" seamless "$display" \
+  if ! XPRA_SOCKET_NODELAY=1 "$XPRA" seamless "$display" \
     --bind-tcp="$bind_opt" \
     --min-port=0 \
     "${ssl_args[@]}" "${SESSION_NAME_ARGS[@]}" \
     --daemon=yes \
     --mdns=no \
+    --audio=no \
+    --speaker=off \
+    --av-sync=no \
+    --printing=no \
+    --bell=no \
+    --min-speed=75 \
     --start-new-commands=yes 9>&- >/dev/null 2>&1; then
     report_server_log "$display"
     fail "xpra failed to start on $display (see the log above)"

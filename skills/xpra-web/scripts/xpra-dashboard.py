@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import fcntl
+import gzip
+import hashlib
 from http.client import HTTPConnection, HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import lru_cache
@@ -17,6 +19,7 @@ import shlex
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 from threading import Lock, Thread
@@ -24,13 +27,25 @@ from time import monotonic
 from urllib.parse import unquote, urlsplit
 
 ASSETS = Path(__file__).with_name("dashboard")
-SERVICE_VERSION = 10
+SERVICE_VERSION = 12
 UUID = re.compile(r"[a-fA-F0-9-]+")
 DISPLAY = re.compile(r":[0-9]+")
 WINDOW_PROPERTIES = re.compile(r"^windows\.(\d+)\.(title|pid|command|xid)=(.*)$", re.MULTILINE)
 LISTENER = re.compile(r"^network\.sockets\.tcp\.listeners=.*?\('([^']*)', '?([0-9]+)'?\)", re.MULTILINE)
+SERVER_UUID = re.compile(r"^(?:server\.)?uuid=(.+)$", re.MULTILINE)
+SERVER_PID = re.compile(r"^(?:server\.)?pid=([0-9]+)$", re.MULTILINE)
+HEAD_OPEN = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
 CLIENT_CONNECT = "          client.connect();"
 CLIENT_ARGV = '"argv": [window.location.href]'
+CHROME_OFFSCREEN_GUARD = "if (Utilities.isChrome() && !ssl)"
+COMPRESSIBLE_TYPES = (
+    "text/",
+    "application/javascript",
+    "application/json",
+    "image/svg+xml",
+    "font/ttf",
+    "application/x-font-ttf",
+)
 
 
 def runtime_dir():
@@ -74,9 +89,10 @@ def identity(command, display):
 
 def registered_session(record):
     command, display = record["command"], record["display"]
-    if identity(command, display).get("uuid") != record["uuid"]:
-        return None
     info = xpra(command, "info", display)
+    uuid_match = SERVER_UUID.search(info)
+    if not uuid_match or uuid_match[1].strip() != record["uuid"]:
+        return None
     listener = LISTENER.search(info)
     if not listener or listener[1] != record["host"] or int(listener[2]) != record["port"]:
         return None
@@ -243,6 +259,20 @@ def import_launchers(directory, command, project, service):
 
 
 def session_transport(info):
+    pid_match = SERVER_PID.search(info)
+    if pid_match:
+        try:
+            raw = (Path("/proc") / pid_match[1] / "cmdline").read_bytes()
+            if raw:
+                argv = [os.fsdecode(arg) for arg in raw.removesuffix(b"\0").split(b"\0")]
+                for index, arg in enumerate(argv):
+                    if arg.startswith("--ssl-cert="):
+                        return "wss", arg.split("=", 1)[1]
+                    if arg == "--ssl-cert" and index + 1 < len(argv):
+                        return "wss", argv[index + 1]
+                return "ws", ""
+        except OSError:
+            pass
     argv = next((line for line in info.splitlines() if line.startswith(("argv=", "server.argv="))), "")
     cert = re.search(r"['\"]--ssl-cert=([^'\"]+)['\"]", argv)
     if "--ssl-cert" in argv:
@@ -339,13 +369,15 @@ class Dashboard(ThreadingHTTPServer):
         self.inventory_time = float("-inf")
         self.windows = []
         self.stopping = False
+        self.asset_cache = {}
+        self.asset_cache_lock = Lock()
 
     def records(self):
         return read_json(self.directory / "sessions.json", {})
 
     def inventory(self, *, refresh=False):
         with self.inventory_lock:
-            if refresh or monotonic() - self.inventory_time > 1.5:
+            if refresh or monotonic() - self.inventory_time > 4.0:
                 with ThreadPoolExecutor(max_workers=6) as workers:
                     self.windows = [entry for entry in workers.map(inventory_entry, self.records().values()) if entry]
                 self.inventory_time = monotonic()
@@ -456,22 +488,58 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def setup(self):
+        self._owned_connection = None
         self.request.settimeout(10)
+        try:
+            self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         super().setup()
 
-    def send_content(self, status, content=b"", content_type="text/plain; charset=utf-8"):
+    def accepts_gzip(self):
+        return "gzip" in self.headers.get("Accept-Encoding", "").lower()
+
+    def send_content(self, status, content=b"", content_type="text/plain; charset=utf-8",
+                     *, cache_control="no-store", etag=None, gzip_content=None):
+        if etag and self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.end_headers()
+            return
+
+        body = content
+        compressed = False
+        if gzip_content is not None and self.accepts_gzip():
+            body = gzip_content
+            compressed = True
+        elif content and len(content) >= 512 and self.accepts_gzip() and is_compressible(content_type):
+            candidate = gzip.compress(content, compresslevel=6)
+            if len(candidate) < len(content):
+                body = candidate
+                compressed = True
+
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.end_headers()
-        if content:
+        if body:
             try:
-                self.wfile.write(content)
+                self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
 
@@ -499,6 +567,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_content(200, json.dumps(inventory).encode(), "application/json")
         elif route in ("", "dashboard.js"):
             self.send_asset(ASSETS / (route or "index.html"))
+        elif route is not None and route.startswith("view-assets/"):
+            if not self.owned_browser_connection():
+                self.send_content(403)
+                return
+            self.serve_html_asset(route.removeprefix("view-assets/"))
         elif route is not None and route.startswith("view/"):
             if not self.owned_browser_connection():
                 self.send_content(403)
@@ -553,9 +626,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return self.headers.get("Origin") == f"http://{self.headers['Host']}" and self.owned_browser_connection()
 
     def owned_browser_connection(self):
+        # Peer ownership is invariant for the lifetime of an established TCP socket.
+        if self._owned_connection is not None:
+            return self._owned_connection
         # A loopback listener is reachable by other users on the same host.
-        host, port = self.client_address
-        server_host, server_port = self.connection.getsockname()
+        host, port = self.client_address[:2]
+        server_host, server_port = self.connection.getsockname()[:2]
+        peer_uid = proc_tcp_uid(host, port, server_host, server_port)
+        if peer_uid is not None:
+            self._owned_connection = peer_uid == os.getuid()
+            return self._owned_connection
         try:
             peers = subprocess.check_output(
                 ["ss", "-Htnpe", "state", "established", "src", f"{host}:{port}",
@@ -563,11 +643,53 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 text=True, timeout=2, stderr=subprocess.DEVNULL,
             )
         except (OSError, subprocess.SubprocessError):
+            self._owned_connection = False
             return False
         uid = re.search(r"\buid:(\d+)\b", peers)
-        return bool(peers.strip()) and int(uid[1] if uid else 0) == os.getuid()
+        self._owned_connection = bool(peers.strip()) and int(uid[1] if uid else 0) == os.getuid()
+        return self._owned_connection
 
-    def send_asset(self, path, transform=None):
+    def send_asset(self, path, transform=None, *, cacheable=False, variant="raw"):
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if cacheable:
+            try:
+                st = path.stat()
+            except OSError:
+                self.send_content(404)
+                return
+            cache_key = (str(path), st.st_mtime_ns, st.st_size, variant)
+            with self.server.asset_cache_lock:
+                entry = self.server.asset_cache.get(cache_key)
+            if entry is None:
+                try:
+                    content = path.read_bytes()
+                    if transform:
+                        content = transform(content.decode()).encode()
+                except (OSError, UnicodeError):
+                    self.send_content(404)
+                    return
+                except ValueError as exc:
+                    self.send_content(503, str(exc).encode())
+                    return
+                gz = None
+                if len(content) >= 512 and is_compressible(content_type):
+                    candidate = gzip.compress(content, compresslevel=6)
+                    if len(candidate) < len(content):
+                        gz = candidate
+                etag = f'"{hashlib.sha256(content).hexdigest()[:16]}"'
+                entry = (content, gz, etag)
+                with self.server.asset_cache_lock:
+                    self.server.asset_cache[cache_key] = entry
+            content, gz, etag = entry
+            self.send_content(
+                200,
+                content,
+                content_type,
+                cache_control="private, max-age=3600",
+                etag=etag,
+                gzip_content=gz,
+            )
+            return
         try:
             content = path.read_bytes()
             if transform:
@@ -578,7 +700,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.send_content(503, str(exc).encode())
             return
-        self.send_content(200, content, mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_content(200, content, content_type)
+
+    def serve_html_asset(self, asset):
+        html_root = self.server.html_root
+        if html_root is None:
+            self.send_content(503, b"The Xpra HTML5 client is unavailable.")
+            return
+        if not asset:
+            self.send_content(404)
+            return
+        path = (html_root / asset).resolve()
+        if not path.is_relative_to(html_root) or not path.is_file():
+            self.send_content(404)
+        elif path == html_root / "js/Client.js":
+            self.send_asset(path, checked_client, cacheable=True, variant="checked-client")
+        elif path == html_root / "js/OffscreenDecodeWorkerHelper.js":
+            self.send_asset(path, secure_context_offscreen, cacheable=True, variant="secure-offscreen")
+        else:
+            self.send_asset(path, cacheable=True)
 
     def serve_view(self, route):
         _, separator, viewer_path = route.partition("/")
@@ -600,10 +740,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_content(404)
         elif path == html_root / "index.html":
             self.send_asset(path, lambda page: window_client(page, window_id, record["port"]))
-        elif path == html_root / "js/Client.js":
-            self.send_asset(path, checked_client)
         else:
-            self.send_asset(path)
+            self.serve_html_asset(asset)
 
     def upgrade(self, record, window_id):
         if (self.headers.get("Upgrade", "").lower() != "websocket"
@@ -622,17 +760,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not window_exists:
                 self.send_content(410, b"This Xpra window has closed.")
                 return
+            pid_match = SERVER_PID.search(info)
+            server_pid = pid_match[1] if pid_match else ""
             _, cert = session_transport(info)
             if cert and Path(cert).is_absolute():
                 record = record | {"cert": cert}
             with upstream_socket(record) as upstream:
-                self.relay(upstream, record, key)
+                self.relay(upstream, record, key, server_pid=server_pid)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             if not getattr(self, "upgraded", False):
                 print(f"Xpra relay failed for {record['display']}: {error}", file=sys.stderr)
                 self.send_content(502, b"Could not connect to the Xpra session.")
 
-    def relay(self, upstream, record, key):
+    def relay(self, upstream, record, key, *, server_pid=""):
         address = f"{endpoint_host(record)}:{record['port']}"
         upstream.sendall((f"GET / HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n"
                           "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
@@ -642,7 +782,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if response.status != 101:
             self.send_content(502, b"Xpra declined the WebSocket connection.")
             return
-        verify_upstream(record, upstream)
+        verify_upstream(record, upstream, expected_pid=server_pid)
         self.close_connection = True
         self.upgraded = True
         self.send_response(101)
@@ -657,12 +797,53 @@ class DashboardHandler(BaseHTTPRequestHandler):
         response.close()
 
 
-def verify_upstream(record, upstream):
-    expected = identity(record["command"], record["display"])
-    pid = expected.get("pid", "")
-    if expected.get("uuid") != record["uuid"] or not pid.isdecimal():
-        raise OSError("Xpra session changed")
-    local_port = upstream.getsockname()[1]
+def is_compressible(content_type):
+    return content_type.startswith(COMPRESSIBLE_TYPES)
+
+
+def proc_tcp_endpoint(host, port):
+    try:
+        packed = socket.inet_pton(socket.AF_INET, host)
+        addr = f"{struct.unpack('=I', packed)[0]:08X}"
+        return "/proc/net/tcp", f"{addr}:{port:04X}"
+    except OSError:
+        packed = socket.inet_pton(socket.AF_INET6, host)
+        words = struct.unpack("=4I", packed)
+        addr = "".join(f"{word:08X}" for word in words)
+        return "/proc/net/tcp6", f"{addr}:{port:04X}"
+
+
+def proc_tcp_uid(local_host, local_port, remote_host, remote_port):
+    try:
+        table, local_ep = proc_tcp_endpoint(local_host, local_port)
+        remote_table, remote_ep = proc_tcp_endpoint(remote_host, remote_port)
+        if table != remote_table:
+            return None
+        with open(table, "r", encoding="ascii") as fh:
+            next(fh, None)
+            for line in fh:
+                fields = line.split()
+                if len(fields) >= 8 and fields[3] == "01" and fields[1] == local_ep and fields[2] == remote_ep:
+                    return int(fields[7])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def verify_upstream(record, upstream, *, expected_pid=""):
+    pid = expected_pid
+    if not pid.isdecimal():
+        expected = identity(record["command"], record["display"])
+        pid = expected.get("pid", "")
+        if expected.get("uuid") != record["uuid"] or not pid.isdecimal():
+            raise OSError("Xpra session changed")
+    local_host, local_port = upstream.getsockname()[:2]
+    remote_host, remote_port = upstream.getpeername()[:2]
+    peer_uid = proc_tcp_uid(remote_host, remote_port, local_host, local_port)
+    if peer_uid is not None:
+        if peer_uid == os.getuid():
+            return
+        raise OSError(f"Xpra TCP peer owned by uid {peer_uid}, expected {os.getuid()}")
     peers = subprocess.check_output(
         ["ss", "-Htnpe", "state", "established", "sport", "=", f":{record['port']}",
          "and", "dport", "=", f":{local_port}"], text=True, timeout=2,
@@ -685,6 +866,10 @@ def endpoint_host(record):
 def upstream_socket(record):
     host = endpoint_host(record)
     with socket.create_connection((host, record["port"]), timeout=4) as connection:
+        try:
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         if record["transport"] == "ws":
             yield connection
             return
@@ -724,9 +909,18 @@ def checked_client(script):
     return script.replace(CLIENT_ARGV, '"argv": []')
 
 
+def secure_context_offscreen(script):
+    # Chrome treats loopback HTTP as a secure context, so allow OffscreenCanvas/WebCodecs there.
+    return script.replace(
+        CHROME_OFFSCREEN_GUARD,
+        "if (Utilities.isChrome() && !ssl && !window.isSecureContext)",
+    )
+
+
 def window_client(page, window_id, port):
     if page.count(CLIENT_CONNECT) != 1:
         raise ValueError("This Xpra HTML5 release has no compatible window entry point.")
+    page = HEAD_OPEN.sub(lambda match: match.group(0) + '\n    <base href="/view-assets/" />', page, count=1)
     focus = ("          client.host = window.location.hostname;\n"
              "          client.port = window.location.port;\n"
              "          client.ssl = window.location.protocol === 'https:';\n"
@@ -734,6 +928,13 @@ def window_client(page, window_id, port):
              "          client.path = window.location.pathname + 'socket';\n"
              "          client.remote_logging = false;\n"
              "          client.webtransport = false;\n"
+             "          client.audio_enabled = false;\n"
+             "          client.printing = false;\n"
+             "          client.file_transfer = false;\n"
+             "          const viewParams = new URLSearchParams(window.location.search);\n"
+             "          if (!viewParams.has('transparency')) client.set_encoding_option('transparency', false);\n"
+             "          if (!viewParams.has('min-speed')) client.set_encoding_option('min-speed', 75);\n"
+             "          if (!viewParams.has('max-quality')) client.set_encoding_option('max-quality', 90);\n"
              "          const updateFocus = XpraWindow.prototype.updateFocus;\n"
              "          XpraWindow.prototype.updateFocus = function() {\n"
              "            updateFocus.call(this);\n"

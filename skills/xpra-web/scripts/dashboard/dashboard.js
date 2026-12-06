@@ -7,9 +7,11 @@ const closeStatus = document.querySelector('#close-status');
 let hasWindows = false;
 let previousInventory;
 let refreshTimer;
+let elapsedTimer;
 let refreshing = false;
 let pendingManualRefresh = false;
 let changingWindow = false;
+const POLL_INTERVAL_MS = 5000;
 const compactLayout = matchMedia('(max-width: 38rem)');
 
 function windowTitle(session, window) {
@@ -160,8 +162,11 @@ async function refresh(manual = false) {
     refreshButton.disabled = changingWindow;
     closeButton.disabled = changingWindow || !hasWindows;
     stopButton.disabled = changingWindow;
-    if (!changingWindow) {
-      refreshTimer = setTimeout(() => refresh(pendingManualRefresh), pendingManualRefresh ? 0 : 2000);
+    if (!changingWindow && !document.hidden) {
+      refreshTimer = setTimeout(
+        () => refresh(pendingManualRefresh),
+        pendingManualRefresh ? 0 : POLL_INTERVAL_MS,
+      );
     }
   }
 }
@@ -221,6 +226,18 @@ async function closeAll(stopDashboard = false) {
   }
 }
 
+function syncVisibilityPolling() {
+  if (document.hidden) {
+    clearTimeout(refreshTimer);
+    clearInterval(elapsedTimer);
+    elapsedTimer = undefined;
+    return;
+  }
+  updateElapsed();
+  if (!elapsedTimer) elapsedTimer = setInterval(updateElapsed, 1000);
+  if (!changingWindow) refresh();
+}
+
 compactLayout.addEventListener('change', () => {
   for (const details of sessions.querySelectorAll('details')) {
     details.open = !compactLayout.matches;
@@ -229,5 +246,5 @@ compactLayout.addEventListener('change', () => {
 closeButton.addEventListener('click', () => closeAll());
 stopButton.addEventListener('click', () => closeAll(true));
 refreshButton.addEventListener('click', () => refresh(true));
-setInterval(updateElapsed, 1000);
-refresh();
+document.addEventListener('visibilitychange', syncVisibilityPolling);
+syncVisibilityPolling();
