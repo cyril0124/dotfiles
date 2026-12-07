@@ -8,4 +8,4 @@ pi install npm:@aliou/pi-processes
 pi install npm:@tintinweb/pi-subagents
 pi install npm:@tintinweb/pi-tasks
 pi install npm:pi-invisible-continue
-pi install npm:@monotykamary/pi-tps
+pi install npm:@estebanforge/pi-antigravity-bridge
