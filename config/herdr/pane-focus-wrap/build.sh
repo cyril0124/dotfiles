@@ -28,8 +28,18 @@ find_compiler() {
 
 link_flags() {
     case "$(uname -s)" in
-        Linux) printf '%s' "-static-libstdc++ -static-libgcc" ;;
-        *)     printf '%s' "" ;;
+        Linux)
+            cxx="$1"
+            out_flags=""
+            libstdcxx="$("$cxx" -print-file-name=libstdc++.a 2>/dev/null || true)"
+            [ -f "$libstdcxx" ] && out_flags="$out_flags -static-libstdc++"
+            libgcc="$("$cxx" -print-file-name=libgcc.a 2>/dev/null || true)"
+            [ -f "$libgcc" ] && out_flags="$out_flags -static-libgcc"
+            printf '%s' "$out_flags"
+            ;;
+        *)
+            printf '%s' ""
+            ;;
     esac
 }
 
@@ -41,7 +51,7 @@ build_binary() {
     mkdir -p "$build_dir"
     staged="$build_dir/$out.$$"
     # shellcheck disable=SC2086
-    "$cxx" $flags $(link_flags) src/main.cpp -o "$staged"
+    "$cxx" $flags $(link_flags "$cxx") src/main.cpp -o "$staged"
     mv -f "$staged" "$out"
     echo "pane-focus-wrap: built $dir/$out"
 }

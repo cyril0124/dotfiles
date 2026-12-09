@@ -26,11 +26,22 @@ find_compiler() {
 }
 
 # Static C++ runtime cuts about a millisecond of startup on Linux, which matters
-# for a popup this short-lived. macOS does not support these flags.
+# for a popup this short-lived. macOS does not support these flags, and minimal
+# Linux hosts may not ship libstdc++.a.
 link_flags() {
     case "$(uname -s)" in
-        Linux) printf '%s' "-static-libstdc++ -static-libgcc" ;;
-        *)     printf '%s' "" ;;
+        Linux)
+            cxx="$1"
+            out_flags=""
+            libstdcxx="$("$cxx" -print-file-name=libstdc++.a 2>/dev/null || true)"
+            [ -f "$libstdcxx" ] && out_flags="$out_flags -static-libstdc++"
+            libgcc="$("$cxx" -print-file-name=libgcc.a 2>/dev/null || true)"
+            [ -f "$libgcc" ] && out_flags="$out_flags -static-libgcc"
+            printf '%s' "$out_flags"
+            ;;
+        *)
+            printf '%s' ""
+            ;;
     esac
 }
 
@@ -78,7 +89,7 @@ build_binary() {
     mkdir -p "$build_dir"
     staged="$build_dir/$out.$$"
     # shellcheck disable=SC2086
-    "$cxx" $flags -Isrc $(link_flags) $objects -o "$staged"
+    "$cxx" $flags -Isrc $(link_flags "$cxx") $objects -o "$staged"
     # Move into place so a killed or concurrent build can never leave a
     # half-written binary behind.
     mv -f "$staged" "$out"
