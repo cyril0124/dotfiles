@@ -69,6 +69,7 @@ REMOTE_SKILLS=(
   "https://github.com/herdrdev/herdr|herdr@herdr"
   "seyedehsanhadi/sloptrim@sloptrim"
   "op7418/humanizer-zh|humanizer-zh@humanizer-zh"
+  "lifelonglazylearner/qu-ai-wei|qu-ai-wei@qu-ai-wei"
   "posthog/posthog|writing-code-comments@writing-code-comments"
 )
 
