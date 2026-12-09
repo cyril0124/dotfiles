@@ -591,8 +591,9 @@ int main(int argc, char** argv) {
     if (const Json* nid = node->get("neighbor_pane_id")) {
         target = nid->string_or();
     }
+    bool has_neighbor = !target.empty();
 
-    if (target.empty() && layout != nullptr) {
+    if (!has_neighbor && layout != nullptr) {
         std::string focused_id;
         if (const Json* pid = node->get("pane_id")) {
             focused_id = pid->string_or();
@@ -614,14 +615,19 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Prefer pane.focus_direction for direct neighbors so Herdr emits
+    // terminal focus events (CSI O/I); pane.focus skips them.
+    const char* method = has_neighbor ? "pane.focus_direction" : "pane.focus";
+    std::string params = has_neighbor
+                             ? ("{\"direction\":" + json_quote(direction) + "}")
+                             : ("{\"pane_id\":" + json_quote(target) + "}");
     Json focus_resp;
-    if (!herdr_rpc(sock_path, "pane.focus", "{\"pane_id\":" + json_quote(target) + "}",
-                   focus_resp)) {
-        std::fprintf(stderr, "pane-focus-wrap: pane.focus failed\n");
+    if (!herdr_rpc(sock_path, method, params, focus_resp)) {
+        std::fprintf(stderr, "pane-focus-wrap: %s failed\n", method);
         return 1;
     }
     if (focus_resp.get("error") != nullptr && focus_resp.get("error")->type != Json::Null) {
-        std::fprintf(stderr, "pane-focus-wrap: pane.focus returned error\n");
+        std::fprintf(stderr, "pane-focus-wrap: %s returned error\n", method);
         return 1;
     }
     return 0;
