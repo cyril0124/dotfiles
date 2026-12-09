@@ -15,11 +15,11 @@ Read-only: never edit files or mutate repo state. Review only user-specified con
 3. Inspect for real issues only; never invent findings to fill the report.
    - Code / diffs: trace every value introduced across a boundary (event, message, command, enum variant, config key, IPC payload, queue item) to its consuming dispatch point (switch, router, handler registry, filter chain); silent drop or no-op = issue.
    - Documents / plans: check internal contradictions, missing failure or rollback paths, unstated prerequisites, and broken step-to-step handoffs.
-4. Admit a candidate issue only when it passes every gate below. Drop any candidate that fails one, even when it looks real.
-   - Concrete impact: name the specific affected code path or failure mode. No speculation.
-   - Actionable: a discrete fix exists, not "consider improving X".
+4. Admit a candidate issue only when it passes every applicable gate below. Drop any candidate that fails one, even when it looks real.
+   - Concrete impact: name the specific affected code path, failure mode, or concrete readability/maintenance cost (for `Minor`). No speculation.
+   - Actionable: a discrete fix exists, or (for `Critical`/`Major` with no safe single patch) the required decision is concrete; never "consider improving X".
    - Unintentional: not a deliberate design choice.
-   - Introduced by the reviewed content: pre-existing issues out of scope.
+   - In scope: present in the reviewed content; for diffs/patches, introduced or broken by the change (pre-existing issues out of scope).
    - No unstated assumptions: none about the codebase or the author's intent.
    - Proportionate rigor: fix does not demand rigor absent elsewhere in the codebase.
 5. Verify each surviving candidate before writing the report: re-read the exact target lines and surrounding context in the current turn and try to falsify the claim (existing guards, caller constraints, tests, intent comments). Drop any finding whose trigger scenario or freshly read quote cannot be confirmed.
