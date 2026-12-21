@@ -96,19 +96,38 @@ local function cycle_session(cx: WindowCx, step: number)
 	cx.sessions:switch(sessions[next_idx].id)
 end
 
+local function resolve_tiled_owner(cx: WindowCx, pane_id: number): number
+	local tab = cx.session:tab_of(pane_id)
+	if tab == nil then
+		return pane_id
+	end
+	local layout = cx.session:layout(tab)
+	if layout == nil then
+		return pane_id
+	end
+	for _, f in layout.floats do
+		if f.pane == pane_id then
+			return f.over
+		end
+	end
+	return pane_id
+end
+
 local function open_float_command(cx: WindowCx, command: string?, size: { number })
-	local owner = cx.session:focused()
-	if owner == nil then
+	local focused = cx.session:focused()
+	if focused == nil then
 		return
 	end
-	local info = cx.session:pane(owner)
+	local info = cx.session:pane(focused)
 	local cwd = if info ~= nil and info.cwd ~= nil and info.cwd ~= "" then info.cwd else nil
+	local owner = resolve_tiled_owner(cx, focused)
 	local launch: Launch = { cwd = cwd, command = command }
 	local pane = cx.layout:split(owner, "right", launch, { focus = true })
 	if pane == nil then
 		return
 	end
 	cx.layout:float(pane, owner, "br", { focus = true, size = size })
+	cx.layout:focus(pane)
 end
 
 local DIFFNAV_STAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --staged --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No staged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --staged --ignore-submodules=dirty | diffnav; fi"
