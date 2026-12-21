@@ -1,0 +1,14 @@
+schema = 1
+id = "tab-goto"
+name = "Tab Goto"
+version = "0.1.0"
+description = "Floating tab picker across sessions with Vim keys and agent status."
+icon = "list"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "picker"
+title = "Tab Goto"
+icon = "list"
+palette = false

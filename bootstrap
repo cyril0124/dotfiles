@@ -59,6 +59,8 @@ Install dotfiles and related tool configuration.
 
 Components:
   dotfiles    Application configs under config/
+  herdr       Herdr configuration and plugins
+  tern        Tern configuration and plugins
   shell       Bash and Zsh rc files
   pixi        Pixi installation and global packages
   tmux_conf   Tmux configuration
@@ -97,7 +99,7 @@ link_file () {
   then
 
     if [ "${DOTFILES_CI:-}" = "1" ]; then
-      local currentSrc="$(readlink $dst)"
+      local currentSrc="$(readlink "$dst")"
       if [ "$currentSrc" == "$src" ]; then
         skip=true
       else
@@ -106,7 +108,7 @@ link_file () {
     elif [ "$overwrite_all" == "false" ] && [ "$backup_all" == "false" ] && [ "$skip_all" == "false" ]
     then
 
-      local currentSrc="$(readlink $dst)"
+      local currentSrc="$(readlink "$dst")"
 
       if [ "$currentSrc" == "$src" ]
       then
@@ -192,6 +194,56 @@ info "Shell: $shell"
 info "Shell RC: $shell_rc"
 info "DOTFILES_ROOT: $DOTFILES_ROOT"
 
+link_herdr_config () {
+    local src="$DOTFILES_ROOT/config/herdr"
+    local dst="$HOME/.config/herdr"
+    local item
+
+    [ -d "$src" ] || return 0
+
+    # herdr keeps sockets/logs/session under ~/.config/herdr; link files only
+    mkdir -p "$dst"
+    for item in "$src"/*; do
+        [ -e "$item" ] || continue
+        link_file "$item" "$dst/$(basename "$item")"
+    done
+}
+
+link_tern_config () {
+    local src="$DOTFILES_ROOT/config/tern"
+    local dst="$HOME/.config/tern"
+    local item
+
+    [ -d "$src" ] || return 0
+
+    # tern keeps web-token and plugins/ under its config dir; link top-level files only
+    if [ "$(uname -s)" = "Darwin" ]; then
+        dst="$HOME/Library/Application Support/Tern"
+    fi
+    mkdir -p "$dst"
+    for item in "$src"/*; do
+        [ -e "$item" ] || continue
+        [ "$(basename "$item")" = "plugins" ] && continue
+        link_file "$item" "$dst/$(basename "$item")"
+    done
+}
+
+install_herdr () {
+    info 'installing herdr'
+
+    local overwrite_all=false backup_all=false skip_all=false
+    link_herdr_config
+    install_herdr_plugins
+}
+
+install_tern () {
+    info 'installing tern'
+
+    local overwrite_all=false backup_all=false skip_all=false
+    link_tern_config
+    install_tern_plugins
+}
+
 install_dotfiles () {
     info 'installing dotfiles'
 
@@ -205,13 +257,13 @@ install_dotfiles () {
         name=$(basename "${src%.*}")
         dst="$HOME/.config/$name"
 
-        # herdr keeps sockets/logs/session under ~/.config/herdr; link files only
         if [ "$name" = "herdr" ]; then
-            mkdir -p "$dst"
-            for item in "$src"/*; do
-                [ -e "$item" ] || continue
-                link_file "$item" "$dst/$(basename "$item")"
-            done
+            link_herdr_config
+            continue
+        fi
+
+        if [ "$name" = "tern" ]; then
+            link_tern_config
             continue
         fi
 
@@ -219,6 +271,7 @@ install_dotfiles () {
     done
 
     install_herdr_plugins
+    install_tern_plugins
 }
 
 # Build native C++ Herdr plugins when a compiler exists.
@@ -274,6 +327,49 @@ install_herdr_plugins () {
                     success "herdr plugin $plugin"
                 else
                     fail "herdr plugin install failed: $plugin"
+                fi
+                ;;
+        esac
+    done < "$list"
+}
+
+install_tern_plugins () {
+    local list="$DOTFILES_ROOT/config/tern/plugins.txt"
+    local plugin rel path
+
+    [ -f "$list" ] || return 0
+
+    if ! command -v tern >/dev/null 2>&1; then
+        info 'tern not found; skip plugin install'
+        return 0
+    fi
+
+    info 'installing tern plugins from config/tern/plugins.txt'
+
+    while IFS= read -r plugin || [ -n "$plugin" ]; do
+        plugin="${plugin%%#*}"
+        plugin="${plugin#"${plugin%%[![:space:]]*}"}"
+        plugin="${plugin%"${plugin##*[![:space:]]*}"}"
+        [ -n "$plugin" ] || continue
+
+        case "$plugin" in
+            link:*)
+                rel="${plugin#link:}"
+                path="$DOTFILES_ROOT/$rel"
+                if [ ! -e "$path" ]; then
+                    fail "tern local plugin path missing: $path"
+                fi
+                if tern plugin link "$path"; then
+                    success "tern plugin link $rel"
+                else
+                    fail "tern plugin link failed: $rel"
+                fi
+                ;;
+            *)
+                if tern plugin install "$plugin"; then
+                    success "tern plugin $plugin"
+                else
+                    fail "tern plugin install failed: $plugin"
                 fi
                 ;;
         esac

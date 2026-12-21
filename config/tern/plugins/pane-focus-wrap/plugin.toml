@@ -1,0 +1,7 @@
+schema = 1
+id = "pane-focus-wrap"
+name = "Pane Focus Wrap"
+version = "0.1.0"
+description = "Unzoom before directional pane focus and wrap across edges."
+icon = "grid"
+window = "window.luau"

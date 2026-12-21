@@ -1,0 +1,7 @@
+schema = 1
+id = "workspace-tools"
+name = "Workspace Tools"
+version = "0.1.0"
+description = "Tab ordering, agent and session cycling, and floating scratch/diffnav panes."
+icon = "terminal"
+window = "window.luau"

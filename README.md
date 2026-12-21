@@ -17,6 +17,7 @@ cd ~/dotfiles
 The bootstrap script will:
 - Link config files from `config/` to `~/.config/`
 - Install Herdr plugins listed in `config/herdr/plugins.txt` when `herdr` is available (GitHub `owner/repo` via install; `link:path` for local plugins)
+- Link Tern config files (`~/.config/tern/` on Linux, `~/Library/Application Support/Tern/` on macOS) and install Tern plugins listed in `config/tern/plugins.txt` when `tern` is available
 - Back up and link `~/.bashrc` and `~/.zshrc`
 - Install and configure pixi (if needed)
 - Install tmux configuration
@@ -35,7 +36,9 @@ You can also install only specific components:
 ```
 
 Available components:
-- `dotfiles` - Application configs (nvim, wezterm, herdr)
+- `dotfiles` - Application configs (nvim, wezterm, herdr, tern)
+- `herdr` - Herdr configuration and plugins
+- `tern` - Tern configuration and plugins
 - `shell` - Bash and Zsh rc files with local overlay support
 - `pixi` - Pixi package manager and global packages
 - `tmux_conf` - Tmux configuration
@@ -68,6 +71,7 @@ dotfiles/
 │   ├── nvim/        # Neovim configuration
 │   ├── wezterm/     # WezTerm terminal config
 │   ├── herdr/       # Herdr config, plugins.txt, local plugins (file-linked; runtime data stays in ~/.config/herdr)
+│   ├── tern/        # Tern settings, plugins.txt, local Luau plugins (file-linked; runtime data stays in Tern config dir)
 ├── shell/           # Shared shell logic and local overlay templates
 ├── my-skills.sh     # Single entrypoint for skill installation
 ├── tmux/            # Tmux configuration (gpakosz/.tmux)

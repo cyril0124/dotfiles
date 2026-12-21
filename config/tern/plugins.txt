@@ -1,0 +1,8 @@
+# Tern plugins installed by bootstrap (one entry per line).
+# - GitHub: github.com/owner/repo[/subdir]  →  tern plugin install
+# - Local:  link:relative/path              →  tern plugin link $DOTFILES_ROOT/relative/path
+# Lines starting with # are ignored.
+link:config/tern/plugins/pane-focus-wrap
+link:config/tern/plugins/tab-goto
+link:config/tern/plugins/pane-close
+link:config/tern/plugins/workspace-tools

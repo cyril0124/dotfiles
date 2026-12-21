@@ -1,0 +1,215 @@
+--!strict
+
+local function current_tab_and_peers(cx: WindowCx): (TabInfo?, { TabInfo })
+	local focused = cx.session:focused()
+	if focused == nil then
+		return nil, {}
+	end
+	local tab_id = cx.session:tab_of(focused)
+	if tab_id == nil then
+		return nil, {}
+	end
+
+	local all_tabs = cx.session:tabs()
+	local current: TabInfo? = nil
+	for _, t in all_tabs do
+		if t.id == tab_id then
+			current = t
+			break
+		end
+	end
+	if current == nil then
+		return nil, {}
+	end
+
+	local peers: { TabInfo } = {}
+	for _, t in all_tabs do
+		if t.session == current.session then
+			table.insert(peers, t)
+		end
+	end
+	table.sort(peers, function(a: TabInfo, b: TabInfo): boolean
+		return a.position < b.position
+	end)
+	return current, peers
+end
+
+local function move_tab(cx: WindowCx, where: "left" | "right" | "head" | "tail")
+	local current, peers = current_tab_and_peers(cx)
+	if current == nil or #peers < 2 then
+		return
+	end
+	local target_pos = current.position
+	if where == "left" then
+		target_pos = math.max(1, current.position - 1)
+	elseif where == "right" then
+		target_pos = math.min(#peers, current.position + 1)
+	elseif where == "head" then
+		target_pos = 1
+	elseif where == "tail" then
+		target_pos = #peers
+	end
+	if target_pos ~= current.position then
+		cx.layout:order_tab(current.id, target_pos)
+	end
+end
+
+local function cycle_agent(cx: WindowCx, step: number)
+	local agents = cx.agents:list()
+	if #agents == 0 then
+		cx:toast("info", "No active agents")
+		return
+	end
+	table.sort(agents, function(a: AgentBlock, b: AgentBlock): boolean
+		return a.pane < b.pane
+	end)
+
+	local focused = cx.session:focused()
+	local idx = 0
+	for i, a in agents do
+		if a.pane == focused then
+			idx = i
+			break
+		end
+	end
+
+	local next_idx = if idx == 0
+		then (if step > 0 then 1 else #agents)
+		else ((idx - 1 + step) % #agents) + 1
+	cx.layout:focus(agents[next_idx].pane)
+end
+
+local function cycle_session(cx: WindowCx, step: number)
+	local sessions = cx.sessions:list()
+	if #sessions < 2 then
+		return
+	end
+	local cur = cx.sessions:current()
+	local idx = 1
+	for i, s in sessions do
+		if s.id == cur.id then
+			idx = i
+			break
+		end
+	end
+	local next_idx = ((idx - 1 + step) % #sessions) + 1
+	cx.sessions:switch(sessions[next_idx].id)
+end
+
+local function open_float_command(cx: WindowCx, command: string?, size: { number })
+	local owner = cx.session:focused()
+	if owner == nil then
+		return
+	end
+	local info = cx.session:pane(owner)
+	local cwd = if info ~= nil and info.cwd ~= nil and info.cwd ~= "" then info.cwd else nil
+	local launch: Launch = { cwd = cwd, command = command }
+	local pane = cx.layout:split(owner, "right", launch, { focus = true })
+	if pane == nil then
+		return
+	end
+	cx.layout:float(pane, owner, "br", { focus = true, size = size })
+end
+
+local DIFFNAV_STAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --staged --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No staged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --staged --ignore-submodules=dirty | diffnav; fi"
+
+local DIFFNAV_UNSTAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No unstaged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --ignore-submodules=dirty | diffnav; fi"
+
+tern.command({
+	id = "move-tab-left",
+	title = "Move Tab Left",
+	icon = "columns",
+	run = function(cx: WindowCx)
+		move_tab(cx, "left")
+	end,
+})
+
+tern.command({
+	id = "move-tab-right",
+	title = "Move Tab Right",
+	icon = "columns",
+	run = function(cx: WindowCx)
+		move_tab(cx, "right")
+	end,
+})
+
+tern.command({
+	id = "move-tab-head",
+	title = "Move Tab to Start",
+	icon = "columns",
+	run = function(cx: WindowCx)
+		move_tab(cx, "head")
+	end,
+})
+
+tern.command({
+	id = "move-tab-tail",
+	title = "Move Tab to End",
+	icon = "columns",
+	run = function(cx: WindowCx)
+		move_tab(cx, "tail")
+	end,
+})
+
+tern.command({
+	id = "next-agent",
+	title = "Next Agent",
+	icon = "sparkle",
+	run = function(cx: WindowCx)
+		cycle_agent(cx, 1)
+	end,
+})
+
+tern.command({
+	id = "prev-agent",
+	title = "Previous Agent",
+	icon = "sparkle",
+	run = function(cx: WindowCx)
+		cycle_agent(cx, -1)
+	end,
+})
+
+tern.command({
+	id = "next-session",
+	title = "Next Session",
+	icon = "folder",
+	run = function(cx: WindowCx)
+		cycle_session(cx, 1)
+	end,
+})
+
+tern.command({
+	id = "prev-session",
+	title = "Previous Session",
+	icon = "folder",
+	run = function(cx: WindowCx)
+		cycle_session(cx, -1)
+	end,
+})
+
+tern.command({
+	id = "scratch-float",
+	title = "Scratch Terminal (Float)",
+	icon = "terminal",
+	run = function(cx: WindowCx)
+		open_float_command(cx, nil, { 0.8, 0.8 })
+	end,
+})
+
+tern.command({
+	id = "diffnav-staged",
+	title = "Git Diff Staged (diffnav Float)",
+	icon = "branch",
+	run = function(cx: WindowCx)
+		open_float_command(cx, DIFFNAV_STAGED, { 0.92, 0.92 })
+	end,
+})
+
+tern.command({
+	id = "diffnav-unstaged",
+	title = "Git Diff Unstaged (diffnav Float)",
+	icon = "branch",
+	run = function(cx: WindowCx)
+		open_float_command(cx, DIFFNAV_UNSTAGED, { 0.92, 0.92 })
+	end,
+})

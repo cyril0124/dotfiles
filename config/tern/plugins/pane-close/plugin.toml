@@ -1,0 +1,14 @@
+schema = 1
+id = "pane-close"
+name = "Pane Close Confirm"
+version = "0.1.0"
+description = "Floating y/n confirmation dialog defaulting to No before closing a pane."
+icon = "warning"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "confirm"
+title = "Close Pane?"
+icon = "warning"
+palette = false
