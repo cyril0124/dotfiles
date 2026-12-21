@@ -31,6 +31,7 @@
     "ctrl+a>l": "plugin.pane-focus-wrap.right",
     "ctrl+a>right": "plugin.pane-focus-wrap.right",
     "ctrl+a>x": "plugin.pane-close.open",
+    "ctrl+a>z": "zoom",
     "ctrl+a>s": "plugin.tab-goto.open",
     "ctrl+a>p": "palette",
     "ctrl+a>t": "plugin.workspace-tools.scratch-float",
