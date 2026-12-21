@@ -1,12 +1,6 @@
 {
   "shell": "zsh",
-  "theme": "Dark",
-  "theme_dark": "rose-pine",
-  "unfocused_dim": 20,
   "notifications": false,
-  "confirm_close": "running_programs",
-  "keymap": "tmux",
-  "keymap_prefix": "ctrl+a",
   "focus_edge": "Wrap",
   "widgets": [
     { "id": "agents" },
