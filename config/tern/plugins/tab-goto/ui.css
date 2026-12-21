@@ -10,7 +10,7 @@
 	align-items: center;
 	justify-content: center;
 	padding: 24px;
-	background: var(--modal-dim, rgba(0, 0, 0, 0.45));
+	background: var(--dim, rgba(0, 0, 0, 0.55));
 }
 
 .tg-card {
@@ -19,10 +19,10 @@
 	max-height: 78%;
 	padding: 14px 16px 12px;
 	border-radius: 12px;
-	background: var(--bg-2, #1f1f24);
+	background: var(--bg-6, #232326);
 	color: var(--t1, #eceff4);
-	border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
-	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+	border: 1px solid var(--l3, rgba(255, 255, 255, 0.18));
+	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -46,7 +46,7 @@
 	border-radius: 999px;
 	font-size: 11px;
 	font-weight: 500;
-	background: var(--fill-2, rgba(255, 255, 255, 0.08));
+	background: var(--bg-4, #17171a);
 	color: var(--t2, #c8ccd4);
 }
 
@@ -74,7 +74,7 @@
 	padding: 6px 10px;
 	border-radius: 7px;
 	border: 1px solid var(--accent, #5b7cfa);
-	background: var(--bg-1, rgba(0, 0, 0, 0.25));
+	background: var(--bg-4, #17171a);
 	color: var(--t1, #eceff4);
 	font-size: 13px;
 	outline: none;
@@ -189,5 +189,5 @@
 	font-size: 11px;
 	color: var(--t3, #8b919d);
 	padding-top: 4px;
-	border-top: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+	border-top: 1px solid var(--l2, rgba(255, 255, 255, 0.12));
 }

@@ -10,7 +10,7 @@
 	align-items: center;
 	justify-content: center;
 	padding: 24px;
-	background: var(--modal-dim, rgba(0, 0, 0, 0.45));
+	background: var(--dim, rgba(0, 0, 0, 0.55));
 }
 
 .pc-card {
@@ -18,10 +18,10 @@
 	max-width: 440px;
 	padding: 18px 20px 14px;
 	border-radius: 12px;
-	background: var(--bg-2, #1f1f24);
+	background: var(--bg-6, #232326);
 	color: var(--t1, #eceff4);
-	border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
-	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+	border: 1px solid var(--l3, rgba(255, 255, 255, 0.18));
+	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -50,8 +50,8 @@
 .pc-btn {
 	padding: 6px 16px;
 	border-radius: 7px;
-	border: 1px solid var(--line, rgba(255, 255, 255, 0.16));
-	background: transparent;
+	border: 1px solid var(--l3, rgba(255, 255, 255, 0.18));
+	background: var(--bg-5, #1d1d20);
 	color: var(--t1, #eceff4);
 	font-size: 13px;
 	font-weight: 500;
@@ -59,8 +59,8 @@
 }
 
 .pc-btn.pc-yes.pc-selected {
-	background: var(--bad, #e05757);
-	border-color: var(--bad, #e05757);
+	background: var(--bad-fill, #e05757);
+	border-color: var(--bad-fill, #e05757);
 	color: #ffffff;
 }
 
