@@ -1,0 +1,193 @@
+:scope {
+	position: fixed;
+	inset: 0;
+}
+
+.tg-backdrop {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	background: var(--modal-dim, rgba(0, 0, 0, 0.45));
+}
+
+.tg-card {
+	width: 640px;
+	max-width: 90%;
+	max-height: 78%;
+	padding: 14px 16px 12px;
+	border-radius: 12px;
+	background: var(--bg-2, #1f1f24);
+	color: var(--t1, #eceff4);
+	border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	outline: none;
+}
+
+.tg-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.tg-title {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--t1, #eceff4);
+}
+
+.tg-badge {
+	padding: 2px 7px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 500;
+	background: var(--fill-2, rgba(255, 255, 255, 0.08));
+	color: var(--t2, #c8ccd4);
+}
+
+.tg-badge-warn {
+	color: var(--warn, #f5a524);
+}
+
+.tg-badge-accent {
+	color: var(--accent, #5b7cfa);
+}
+
+.tg-hidden {
+	display: none;
+}
+
+.tg-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.tg-input {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 10px;
+	border-radius: 7px;
+	border: 1px solid var(--accent, #5b7cfa);
+	background: var(--bg-1, rgba(0, 0, 0, 0.25));
+	color: var(--t1, #eceff4);
+	font-size: 13px;
+	outline: none;
+}
+
+.tg-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	overflow-y: auto;
+	max-height: 440px;
+	min-height: 60px;
+}
+
+.tg-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border-radius: 7px;
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.tg-row-group {
+	color: var(--t3, #8b919d);
+	font-weight: 600;
+	margin-top: 4px;
+}
+
+.tg-row-tab {
+	color: var(--t1, #eceff4);
+}
+
+.tg-row-sel {
+	background: var(--accent-fill, #5b7cfa);
+	color: #ffffff;
+}
+
+.tg-key {
+	min-width: 24px;
+	font-family: var(--mono, monospace);
+	font-size: 12px;
+	color: var(--t3, #8b919d);
+}
+
+.tg-row-sel .tg-key,
+.tg-row-sel .tg-meta,
+.tg-row-sel .tg-status {
+	color: rgba(255, 255, 255, 0.9);
+}
+
+.tg-mark {
+	min-width: 14px;
+	font-size: 12px;
+	color: var(--accent, #5b7cfa);
+}
+
+.tg-mark-last {
+	color: var(--warn, #f5a524);
+}
+
+.tg-row-sel .tg-mark {
+	color: #ffffff;
+}
+
+.tg-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tg-meta {
+	font-size: 11px;
+	color: var(--t3, #8b919d);
+	white-space: nowrap;
+}
+
+.tg-status {
+	font-family: var(--mono, monospace);
+	font-size: 11px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.tg-st-working {
+	color: var(--warn, #f5a524);
+}
+
+.tg-st-waiting {
+	color: var(--bad, #e05757);
+}
+
+.tg-st-idle {
+	color: var(--ok, #3ecf8e);
+}
+
+.tg-st-exited {
+	color: var(--t3, #8b919d);
+}
+
+.tg-empty {
+	padding: 18px 10px;
+	text-align: center;
+	font-size: 13px;
+	color: var(--t3, #8b919d);
+}
+
+.tg-foot {
+	font-size: 11px;
+	color: var(--t3, #8b919d);
+	padding-top: 4px;
+	border-top: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+}

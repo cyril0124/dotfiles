@@ -32,7 +32,10 @@ return {
 			then model.label
 			else "focused pane"
 
-		ui.el("card", "", "div")
+		ui.el("backdrop", "", "div")
+		ui.classes("backdrop", "pc-backdrop")
+
+		ui.el("card", "backdrop", "div")
 		ui.classes("card", "pc-card")
 		ui.attr("card", "tabindex", "0")
 
@@ -61,6 +64,7 @@ return {
 
 		render_buttons(ui)
 
+		ui.bind("backdrop", "click")
 		ui.bind("yes", "click")
 		ui.bind("no", "click")
 		ui.bind("yes", "focus")
@@ -94,7 +98,9 @@ return {
 
 	event = function(ui: PaneUI, ev: PaneEvent)
 		if ev.ev == "click" then
-			if ev.key == "yes" then
+			if ev.key == "backdrop" and ev.target == "backdrop" then
+				decide(ui, "no")
+			elseif ev.key == "yes" then
 				decide(ui, "yes")
 			elseif ev.key == "no" then
 				decide(ui, "no")

@@ -11,16 +11,9 @@ type TabRow = {
 	focused: boolean,
 }
 
-type PickResult = {
-	cancelled: boolean?,
-	session_id: number?,
-	tab_id: number?,
-	pane_id: number?,
-}
-
+local MOUNT_ID = "picker"
 local current_tab_id: number? = nil
-local active_picker_pane: number? = nil
-local token_seq = 0
+local is_open = false
 
 local STATUS_PRIORITY: { [string]: number } = {
 	waiting_input = 4,
@@ -31,11 +24,6 @@ local STATUS_PRIORITY: { [string]: number } = {
 
 local function last_tab_key(cx: WindowCx): string
 	return "last_tab:" .. cx:window_key()
-end
-
-local function next_token(cx: WindowCx): string
-	token_seq += 1
-	return cx:window_key() .. ":" .. tostring(math.floor(tern.now())) .. ":" .. tostring(token_seq)
 end
 
 local function tab_display_title(tab: TabInfo): string
@@ -116,77 +104,57 @@ local function build_snapshot(cx: WindowCx): { rows: { TabRow }, last_tab: numbe
 	}
 end
 
-local function apply_pick(pick: PickResult, picker_pane: number, cx: WindowCx)
-	if active_picker_pane == picker_pane then
-		active_picker_pane = nil
-	end
-	if cx.session:pane(picker_pane) ~= nil then
-		cx.layout:close(picker_pane)
-	end
-	if pick.cancelled then
-		return
-	end
-	local cur = cx.sessions:current()
-	if pick.session_id ~= nil and pick.session_id ~= cur.id then
-		pcall(function()
-			cx.sessions:switch(pick.session_id)
-		end)
-	end
-	if pick.pane_id ~= nil then
-		cx.layout:focus(pick.pane_id)
-	end
+local function close_picker()
+	is_open = false
+	tern.ui.unmount(MOUNT_ID)
 end
 
 tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
-	if active_picker_pane ~= nil and ev.pane == active_picker_pane then
-		return
-	end
 	if current_tab_id ~= nil and current_tab_id ~= ev.tab then
 		tern.kv.set(last_tab_key(cx), current_tab_id)
 	end
 	current_tab_id = ev.tab
 end)
 
-tern.on("pane_closed", function(ev: PaneLifecycleEvent, _cx: WindowCx)
-	if active_picker_pane ~= nil and ev.pane == active_picker_pane then
-		active_picker_pane = nil
-	end
-end)
-
 tern.command({
 	id = "open",
 	title = "Tab Goto",
-	description = "Open floating tab picker across sessions.",
+	description = "Open modal tab picker across sessions.",
 	icon = "list",
 	run = function(cx: WindowCx)
-		if active_picker_pane ~= nil then
-			if cx.session:pane(active_picker_pane) ~= nil then
-				cx.layout:close(active_picker_pane)
-				active_picker_pane = nil
-				return
-			end
-			active_picker_pane = nil
-		end
-
-		local owner = cx.session:focused()
-		local host_id = cx.hosts:current().id
-		local token = next_token(cx)
-		local encoded = tern.json.encode(build_snapshot(cx))
-
-		local pane = cx:new_block("tab-goto.picker", { token, encoded }, "beside")
-		if pane == nil then
-			cx:toast("error", "Tab Goto", "tab-goto.picker block unavailable on current host")
+		if is_open then
+			close_picker()
 			return
 		end
-		active_picker_pane = pane
-		cx.layout:float(pane, owner, "tr", { focus = true, size = { 0.72, 0.75 } })
 
-		cx.hosts:send(host_id, { op = "wait_result", token = token }, { timeout_ms = 600000 })
-			:next(function(answer: any, _err: string?, fresh_cx: WindowCx?)
-				if fresh_cx == nil or type(answer) ~= "table" then
+		is_open = true
+		tern.ui.mount(MOUNT_ID, {
+			ui = "main",
+			slot = "overlay.modal",
+			model = build_snapshot(cx),
+			event = function(ev: { key: string, ev: string, value: string, [string]: any }, fresh_cx: WindowCx)
+				if ev.ev == "cancel" then
+					close_picker()
 					return
 				end
-				apply_pick(answer, pane, fresh_cx)
-			end)
+				if ev.ev == "pick" then
+					close_picker()
+					local sid_s, pid_s = string.match(ev.value, "^(%-?%d+):(%-?%d+)$")
+					local sid = if sid_s ~= nil then tonumber(sid_s) else nil
+					local pid = if pid_s ~= nil then tonumber(pid_s) else nil
+					if sid ~= nil and sid ~= fresh_cx.sessions:current().id then
+						pcall(function()
+							fresh_cx.sessions:switch(sid)
+						end)
+					end
+					if pid ~= nil then
+						fresh_cx.layout:focus(pid)
+					end
+				end
+			end,
+			closed = function(_reason: "dismissed" | "detached" | "failed", _err: string?, _fresh_cx: WindowCx)
+				is_open = false
+			end,
+		})
 	end,
 })

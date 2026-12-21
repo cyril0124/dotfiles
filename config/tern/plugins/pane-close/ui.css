@@ -1,3 +1,18 @@
+:scope {
+	position: fixed;
+	inset: 0;
+}
+
+.pc-backdrop {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	background: var(--modal-dim, rgba(0, 0, 0, 0.45));
+}
+
 .pc-card {
 	min-width: 320px;
 	max-width: 440px;
@@ -6,6 +21,7 @@
 	background: var(--bg-2, #1f1f24);
 	color: var(--t1, #eceff4);
 	border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
