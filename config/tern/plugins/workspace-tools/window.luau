@@ -134,6 +134,79 @@ local DIFFNAV_STAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1
 
 local DIFFNAV_UNSTAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No unstaged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --ignore-submodules=dirty | diffnav; fi"
 
+type NewTabChoice = PickItem & {
+	command: string,
+	creates_tab: boolean?,
+}
+
+local NEW_TAB_ITEMS: { NewTabChoice } = {
+	{ label = "Shell", detail = "Terminal shell tab", icon = "terminal", command = "new_tab", creates_tab = true },
+	{ label = "Agent", detail = "AI coding agent", icon = "sparkle", command = "new_agent_block" },
+	{ label = "Browser", detail = "Web browser", icon = "globe", command = "new_browser_block" },
+	{ label = "Git", detail = "Repository diff and history", icon = "branch", command = "new_git_block" },
+	{ label = "Note", detail = "Markdown note", icon = "note", command = "new_note" },
+	{ label = "Board", detail = "Kanban task board", icon = "kanban", command = "new_board_block" },
+	{ label = "Canvas", detail = "Whiteboard canvas", icon = "canvas", command = "new_canvas_block" },
+	{ label = "Notebook", detail = "Interactive notebook", icon = "code", command = "new_notebook" },
+	{ label = "Database", detail = "In-memory SQLite", icon = "database", command = "new_memory_database" },
+	{ label = "Task Manager", detail = "Process monitor", icon = "activity", command = "new_task_manager_block" },
+	{ label = "Screen", detail = "Screen sharing", icon = "monitor", command = "new_screen_block" },
+}
+
+local function open_choice_in_new_tab(cx: WindowCx, choice: NewTabChoice)
+	if choice.creates_tab then
+		cx:command(choice.command)
+		return
+	end
+
+	local before_tabs = #cx.session:tabs()
+	local before_panes: { [number]: boolean } = {}
+	for _, p in cx.session:panes() do
+		before_panes[p.pane] = true
+	end
+
+	cx:command(choice.command)
+
+	local after_tabs = #cx.session:tabs()
+	if after_tabs > before_tabs then
+		return
+	end
+
+	local created: number? = nil
+	for _, p in cx.session:panes() do
+		if not before_panes[p.pane] then
+			created = p.pane
+			break
+		end
+	end
+	if created ~= nil then
+		cx.layout:move_to_new_tab(created, nil, { focus = true })
+	end
+end
+
+local function open_new_tab_picker(cx: WindowCx)
+	cx:pick({
+		placeholder = "New tab…",
+		icon = "plus",
+		action = "open tab",
+		items = NEW_TAB_ITEMS,
+	}):next(function(choice: PickItem?, _err: string?, fresh_cx: WindowCx?)
+		if choice ~= nil and fresh_cx ~= nil then
+			open_choice_in_new_tab(fresh_cx, choice :: NewTabChoice)
+		end
+	end)
+end
+
+tern.command({
+	id = "new-tab-picker",
+	title = "New Tab…",
+	description = "Pick a block type (Shell, Agent, Browser, Git, ...) and open it in a new tab.",
+	icon = "plus",
+	run = function(cx: WindowCx)
+		open_new_tab_picker(cx)
+	end,
+})
+
 tern.command({
 	id = "move-tab-left",
 	title = "Move Tab Left",

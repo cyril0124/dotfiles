@@ -11,6 +11,7 @@
     "ctrl+a>[": "previous_tab",
     "ctrl+a>]": "next_tab",
     "ctrl+a>_": "split_right",
+    "ctrl+a>c": "plugin.workspace-tools.new-tab-picker",
     "ctrl+a>down": "plugin.pane-focus-wrap.down",
     "ctrl+a>enter": "open_scrollback",
     "ctrl+a>f": "plugin.workspace-tools.diffnav-staged",
