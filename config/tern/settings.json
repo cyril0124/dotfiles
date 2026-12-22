@@ -3,23 +3,6 @@
   "theme_dark": "dracula",
   "notifications": false,
   "focus_edge": "Wrap",
-  "widgets": [
-    {
-      "id": "agents"
-    },
-    {
-      "id": "spacer"
-    },
-    {
-      "id": "cpu"
-    },
-    {
-      "id": "memory"
-    },
-    {
-      "id": "clock"
-    }
-  ],
   "shell": "zsh",
   "keybinds": {
     "ctrl+a>,": "rename_tab",
