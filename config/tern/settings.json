@@ -1,8 +1,11 @@
 {
   "theme": "Dark",
   "theme_dark": "dracula",
+  "crt_power_off": true,
   "notifications": false,
+  "layout": "Float",
   "focus_edge": "Wrap",
+  "density": "Islands",
   "shell": "zsh",
   "keybinds": {
     "ctrl+a>,": "rename_tab",
