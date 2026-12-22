@@ -3,13 +3,15 @@ name: handoff
 description: Use when requesting a handoff to another agent.
 ---
 
-Write a handoff document summarising the current conversation so a fresh agent can continue the work.
+Write a standalone handoff brief describing the current task state so a fresh agent can continue the work directly.
+
+Frame the document around objective state: goal, current status, key decisions, ruled-out approaches with reasons, constraints, open questions, and concrete next steps. Omit conversation traces—no chat timeline, turn-by-turn recap, or dialogue references (e.g. `as discussed`, `the user asked`, `earlier in this session`); restate conclusions and dead ends as durable facts or constraints.
 
 Save it as `handoff-<topic-slug>.md` where `<topic-slug>` is a short kebab-case summary of the topic (e.g. `handoff-auth-refactor.md`). If a file with the same name already exists, append `-<N>` before the extension to deduplicate (e.g. `handoff-auth-refactor-1.md`, `handoff-auth-refactor-2.md`).
 
-Suggest the skills to be used, if any, by the next session.
+Suggest relevant skills for the remaining work, if any.
 
 Do not duplicate content already captured in other artifacts (PRDs, plans, ADRs, issues, commits, diffs). Reference them by path or URL instead.
 
-If the user passed arguments, treat them as a description of what the next session will focus on and tailor the doc accordingly.
+If arguments are provided, treat them as the focus of the remaining work and tailor the brief accordingly.
 
