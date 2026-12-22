@@ -134,13 +134,15 @@ local DIFFNAV_STAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1
 
 local DIFFNAV_UNSTAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No unstaged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --ignore-submodules=dirty | diffnav; fi"
 
-type NewTabChoice = PickItem & {
+type BlockChoice = PickItem & {
 	command: string,
-	creates_tab: boolean?,
+	is_shell: boolean?,
 }
 
-local NEW_TAB_ITEMS: { NewTabChoice } = {
-	{ label = "Shell", detail = "Terminal shell tab", icon = "terminal", command = "new_tab", creates_tab = true },
+type OpenMode = "tab" | "down" | "right"
+
+local BLOCK_ITEMS: { BlockChoice } = {
+	{ label = "Shell", detail = "Terminal shell", icon = "terminal", command = "new_tab", is_shell = true },
 	{ label = "Agent", detail = "AI coding agent", icon = "sparkle", command = "new_agent_block" },
 	{ label = "Browser", detail = "Web browser", icon = "globe", command = "new_browser_block" },
 	{ label = "Git", detail = "Repository diff and history", icon = "branch", command = "new_git_block" },
@@ -153,12 +155,20 @@ local NEW_TAB_ITEMS: { NewTabChoice } = {
 	{ label = "Screen", detail = "Screen sharing", icon = "monitor", command = "new_screen_block" },
 }
 
-local function open_choice_in_new_tab(cx: WindowCx, choice: NewTabChoice)
-	if choice.creates_tab then
-		cx:command(choice.command)
+local function open_choice(cx: WindowCx, choice: BlockChoice, mode: OpenMode)
+	if choice.is_shell then
+		if mode == "tab" then
+			cx:command("new_tab")
+		elseif mode == "down" then
+			cx:command("split_down")
+		else
+			cx:command("split_right")
+		end
 		return
 	end
 
+	local focused = cx.session:focused()
+	local owner = if focused ~= nil then resolve_tiled_owner(cx, focused) else nil
 	local before_tabs = #cx.session:tabs()
 	local before_panes: { [number]: boolean } = {}
 	for _, p in cx.session:panes() do
@@ -167,11 +177,6 @@ local function open_choice_in_new_tab(cx: WindowCx, choice: NewTabChoice)
 
 	cx:command(choice.command)
 
-	local after_tabs = #cx.session:tabs()
-	if after_tabs > before_tabs then
-		return
-	end
-
 	local created: number? = nil
 	for _, p in cx.session:panes() do
 		if not before_panes[p.pane] then
@@ -179,20 +184,41 @@ local function open_choice_in_new_tab(cx: WindowCx, choice: NewTabChoice)
 			break
 		end
 	end
-	if created ~= nil then
-		cx.layout:move_to_new_tab(created, nil, { focus = true })
+	if created == nil then
+		return
+	end
+
+	if mode == "tab" then
+		if #cx.session:tabs() == before_tabs then
+			cx.layout:move_to_new_tab(created, nil, { focus = true })
+		end
+	elseif owner ~= nil and created ~= owner then
+		cx.layout:move(created, owner, mode, { focus = true })
 	end
 end
 
-local function open_new_tab_picker(cx: WindowCx)
+local function open_block_picker(cx: WindowCx, mode: OpenMode)
+	local placeholder = if mode == "tab"
+		then "New tab…"
+		elseif mode == "down" then "Split down…"
+		else "Split right…"
+	local icon = if mode == "tab"
+		then "plus"
+		elseif mode == "down" then "split-down"
+		else "split"
+	local action = if mode == "tab"
+		then "open tab"
+		elseif mode == "down" then "split down"
+		else "split right"
+
 	cx:pick({
-		placeholder = "New tab…",
-		icon = "plus",
-		action = "open tab",
-		items = NEW_TAB_ITEMS,
+		placeholder = placeholder,
+		icon = icon,
+		action = action,
+		items = BLOCK_ITEMS,
 	}):next(function(choice: PickItem?, _err: string?, fresh_cx: WindowCx?)
 		if choice ~= nil and fresh_cx ~= nil then
-			open_choice_in_new_tab(fresh_cx, choice :: NewTabChoice)
+			open_choice(fresh_cx, choice :: BlockChoice, mode)
 		end
 	end)
 end
@@ -203,7 +229,27 @@ tern.command({
 	description = "Pick a block type (Shell, Agent, Browser, Git, ...) and open it in a new tab.",
 	icon = "plus",
 	run = function(cx: WindowCx)
-		open_new_tab_picker(cx)
+		open_block_picker(cx, "tab")
+	end,
+})
+
+tern.command({
+	id = "split-down-picker",
+	title = "Split Down…",
+	description = "Pick a block type (Shell, Agent, Browser, Git, ...) and split it below.",
+	icon = "split-down",
+	run = function(cx: WindowCx)
+		open_block_picker(cx, "down")
+	end,
+})
+
+tern.command({
+	id = "split-right-picker",
+	title = "Split Right…",
+	description = "Pick a block type (Shell, Agent, Browser, Git, ...) and split it to the right.",
+	icon = "split",
+	run = function(cx: WindowCx)
+		open_block_picker(cx, "right")
 	end,
 })
 
