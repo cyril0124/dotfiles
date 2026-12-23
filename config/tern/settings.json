@@ -6,6 +6,7 @@
   "layout": "Float",
   "focus_edge": "Wrap",
   "density": "Islands",
+  "surface_fold_finished": true,
   "shell": "zsh",
   "keybinds": {
     "ctrl+a>,": "rename_tab",
