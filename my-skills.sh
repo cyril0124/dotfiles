@@ -43,6 +43,7 @@ LOCAL_SKILLS=(
   "simple-plan"
   "show-mermaid"
   "show-mermaid-ascii"
+  "show-svg"
   "drawio-svg"
   "clone-pr"
   "find-simplifications"
