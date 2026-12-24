@@ -72,6 +72,7 @@ REMOTE_SKILLS=(
   "op7418/humanizer-zh|humanizer-zh@humanizer-zh"
   "lifelonglazylearner/qu-ai-wei|qu-ai-wei@qu-ai-wei"
   "posthog/posthog|writing-code-comments@writing-code-comments"
+  "pbakaus/impeccable|impeccable@impeccable"
 )
 
 info() {
