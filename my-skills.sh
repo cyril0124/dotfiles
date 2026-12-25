@@ -55,6 +55,7 @@ LOCAL_SKILLS=(
   "code-server"
   "gui-screenshot"
   "explain-by-questions"
+  "x-search"
 )
 
 REMOTE_SKILLS=(
