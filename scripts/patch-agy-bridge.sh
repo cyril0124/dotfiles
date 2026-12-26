@@ -18,25 +18,25 @@ package_dir="$agent_dir/npm/node_modules/@estebanforge/pi-antigravity-bridge"
 [[ -f "$package_dir/package.json" ]] || fail "Bridge not found at $package_dir"
 cd -P -- "$package_dir"
 version=$(node -p 'require("./package.json").version')
-[[ "$version" == 1.23.11 ]] || fail "Unsupported bridge version $version (expected 1.23.11)"
+[[ "$version" == 1.24.3 ]] || fail "Unsupported bridge version $version (expected 1.24.3)"
 
-original_esc='0884488e5cea69fe9cb855fc64beaa50d932b7a909cb2c853c8905e5a7a8ec2f  src/acp/driver.ts
-79b07b8022e9a26f7ba84718e93ccdb4935f29c37af25914772fef4e518d76ee  src/driver-types.ts
-1bd2f2d8623367622a8ff2a7eacb59bf016f1c2e38dce096c61236997ae53134  src/provider.ts'
-patched_esc='968d378f488a025021fe0d1cadb15e708607bbab1fa26838ca36b3f86307437f  src/acp/driver.ts
-9706abb1e9f7b60680977e8136266bf4eb23a1bef9f5cc957ecd406bb38833ab  src/driver-types.ts
-050e73518e7a8cd315460dbcf04bbe63ac904fbcb48bc7d1faf11c6a4dc29f61  src/provider.ts'
-original_extra='17bfc1de0387ec94691c6abd6ae5546f24a8ca72e6969e77a421cdc3c52aa8bb  src/driver.ts
-fda34758a616ebf3b436c1824c5d4a1aaee32c99a845de1530f483e0c7063721  src/compaction-preempt.ts
-7a0150c872477a5e7ad9cd42116c5b2d21e9881838f5e61a10ba72b4832dff67  extensions/index.ts'
+original_esc='079ef91a6e4bd825cdd4a14f620a21cfe63180a375058d81bd966471fe32db2d  src/acp/driver.ts
+ae3866c04bb88c8130e64614394f5e3b52207729be266dfa45be2f745cac678e  src/driver-types.ts
+db085a7d3d82ee61afbbc5ad25b43c6140562fc7f99d739f409900e84913ace0  src/provider.ts'
+patched_esc='73a25b1c7ee09bdd87f1050d8ceef38dadf9a4a4f258cb386bcfa079161d0670  src/acp/driver.ts
+68ec90f0e9e800e8783119e64abb7e4a104eafd9d8f216e9692df7082ebac9ee  src/driver-types.ts
+c8f4e4a91878ec03e5f4c717109cebe73f18197fbbfca0f88477c2226580ad21  src/provider.ts'
+original_extra='dc7f2494e536875131a1923120180196d46874cc962507347a9a751dd9faa26e  src/driver.ts
+9e918dd03eb969e70cbe762f0c91fd5ab0c18959aba5a628711d71f559b056e7  src/compaction-preempt.ts
+def77158121ee6dcb97c0246cd12f14fe8132ded1011576fd8b403082e622a25  extensions/index.ts'
 original="$original_esc"$'\n'"$original_extra"
 esc_only="$patched_esc"$'\n'"$original_extra"
-patched='ba66a0cf00c4ac7fedd5e6a7e5fcb10ae37b3ca9149fba87f46418ef75743d42  src/driver-types.ts
-893ea17f8d3e32efb39121572e7f3e3a519d6bb5f1cebdd398575a611e94324e  src/acp/driver.ts
-43802468364603ef0df7b8bb809672dc4952e59f40a9e7f50e5afdb3f8ae734e  src/driver.ts
-9189459f3ed7a5f63f91dd3024e27535b5af0890f9da10757900c7cb03491659  src/compaction-preempt.ts
-6d43c79c5cac0f51a4f4d992258fc8dbd8f1aab6960c45cfee84aa24970b6e21  src/provider.ts
-fc66e2fc4a1fbcca3f54b9ce441742192c1841d7ce0062062c9b644c423b13ad  extensions/index.ts'
+patched='b9b734601d86156b135b6f5a29fc3c0e8c9db5c4be1ab95be95b7e7ead3b614f  src/driver-types.ts
+0b1b34cecb0f0e8877ec9c8f90c83b263e7fdbaf49d8c839d32436509ee3d162  src/acp/driver.ts
+281e49da4ee1dc5d8c080973df4f3f42183c3e740a714942625e9866a0667c6b  src/driver.ts
+f0f16ca22fd607702b6bd7ab4339cb2cdc888aa341e3cad7882eed34d51b2c94  src/compaction-preempt.ts
+0c2cade9904d5bf11ac001d21993dd6f9565af3dea39afdc1fc3ca6caac3eb49  src/provider.ts
+db148bcb00312e144c65f9685012f34dd5f77906d43a488059a56cd02ff7a369  extensions/index.ts'
 
 # Encode context spaces so formatting the script cannot strip them from blank lines.
 esc_diff() {
@@ -44,7 +44,7 @@ esc_diff() {
 diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 --- a/src/acp/driver.ts
 +++ b/src/acp/driver.ts
-@@ -125,6 +125,7 @@ interface ActiveTurn {
+@@ -134,6 +134,7 @@ interface ActiveTurn {
 |	 *  wait, so the driver tears down instead. */
 |	promptStarted: boolean;
 |	aborted: boolean;
@@ -52,7 +52,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |	abortedBy: "signal" | "timer" | null;
 |	parks: number;
 |	/** Wall-clock deadline of the overall timer; null while paused. */
-@@ -187,7 +188,7 @@ export class AcpDriver implements TurnDriver {
+@@ -197,7 +198,7 @@ export class AcpDriver implements TurnDriver {
 |
 |	get activeHandle(): TurnHandle | null {
 |		const t = this.#active;
@@ -61,7 +61,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |	}
 |
 |	set onTurnEnd(fn: ((outcome: TurnOutcome) => void) | undefined) {
-@@ -289,14 +290,7 @@ export class AcpDriver implements TurnDriver {
+@@ -322,14 +323,7 @@ export class AcpDriver implements TurnDriver {
 |
 |		// Abort wiring first: a kill during session setup must still settle the
 |		// turn (Gate D teardown applies from the first request).
@@ -77,7 +77,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |
 |		// Execute asynchronously: the handle returns as soon as the prompt is
 |		// dispatched, and activities stream through next() (stream-json contract).
-@@ -481,7 +475,7 @@ export class AcpDriver implements TurnDriver {
+@@ -514,7 +508,7 @@ export class AcpDriver implements TurnDriver {
 |				usage: settleUsage,
 |				error: mapped.error,
 |				finished: true,
@@ -86,7 +86,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |			});
 |		} catch (err) {
 |			if (turn.closed) return;
-@@ -551,13 +545,17 @@ export class AcpDriver implements TurnDriver {
+@@ -584,13 +578,17 @@ export class AcpDriver implements TurnDriver {
 |		return {
 |			id: turn.id,
 |			outcome: turn.outcome,
@@ -105,8 +105,8 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |			if (turn.buffer.length > 0) return turn.buffer.shift() ?? null;
 |			if (turn.closed) return null;
 |			await new Promise<void>((r) => turn.wake.push(r));
-@@ -776,9 +774,23 @@ export class AcpDriver implements TurnDriver {
-|			});
+@@ -861,9 +859,23 @@ export class AcpDriver implements TurnDriver {
+|		);
 |	}
 |
 +	#bindAbortSignal(turn: ActiveTurn, signal: AbortSignal | undefined): void {
@@ -130,7 +130,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 |		turn.aborted = true;
 |		turn.abortedBy = "signal";
 |		const conn = this.#conn;
-@@ -983,6 +995,8 @@ export class AcpDriver implements TurnDriver {
+@@ -1068,6 +1080,8 @@ export class AcpDriver implements TurnDriver {
 |			}
 |		}
 |		turn.closed = true;
@@ -142,7 +142,7 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 diff --git a/src/driver-types.ts b/src/driver-types.ts
 --- a/src/driver-types.ts
 +++ b/src/driver-types.ts
-@@ -151,6 +151,8 @@ export interface TurnHandle {
+@@ -152,6 +152,8 @@ export interface TurnHandle {
 |	id: string;
 |	/** Resolves when the turn settles (result event, exit, abort, recycle). */
 |	outcome: Promise<TurnOutcome>;
@@ -154,7 +154,7 @@ diff --git a/src/driver-types.ts b/src/driver-types.ts
 diff --git a/src/provider.ts b/src/provider.ts
 --- a/src/provider.ts
 +++ b/src/provider.ts
-@@ -2349,6 +2349,7 @@ async function runTurnDriver(
+@@ -2399,6 +2399,7 @@ async function runTurnDriver(
 |	let stagedAgentName: string | undefined;
 |	const active = isContinuation ? deps.driver.reentry() : null;
 |	if (active) {
@@ -170,32 +170,34 @@ warning_diff() {
 diff --git a/extensions/index.ts b/extensions/index.ts
 --- a/extensions/index.ts
 +++ b/extensions/index.ts
-@@ -57,8 +57,8 @@ import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
-|import { collectNativeFileOps } from "../src/native-fileops.js";
+@@ -61,8 +61,8 @@ import { hasAntigravityAuthMetadata } from "../src/auth-state.ts";
+|import { collectNativeFileOps } from "../src/native-fileops.ts";
 |import {
 |	FAIL_REASON_AGENT_END,
 -	isRoutinePreemptError,
 |	preemptParkedTurnForCompaction,
 +	turnEndLevel,
 |	preemptParkedTurnOnAgentEnd,
-|} from "../src/compaction-preempt.js";
-|import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
-@@ -552,9 +552,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
+|} from "../src/compaction-preempt.ts";
+|import { PollRunFolder, type PollRunData } from "../src/poll-fold.ts";
+@@ -639,11 +639,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 |			// Error text can embed the child's stderr tail; cap it in line with
 |			// the ACP driver's 200-char stderr slices.
 |			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 -			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 +			turnEndLevel(outcome),
 |		);
+|		pendingNativeTools = 0;
+|		activeUi?.setStatus("agy-native", undefined);
 -		roundTrips.failAll(FAIL_REASON_TURN_END);
 +		roundTrips.failAll(FAIL_REASON_TURN_END, outcome.recycleCause);
 |		// Closes a poll run that no display event flushed.
 |		closePollRun();
 |		// Stamp live escalations with the ended turn's conversation: the park
-@@ -818,15 +818,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
+@@ -907,15 +907,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 |		try {
-|			// A parked turn can only be unparked by the continuation the
-|			// summarizer itself blocks, so close it before the summary runs (#33).
+|			// A parked turn (escalated included) can only be unparked by the
+|			// continuation the summarizer blocks, so close it before the summary runs (#33).
 -			const preempted = await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
 +			await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
 |				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
@@ -212,7 +214,31 @@ diff --git a/extensions/index.ts b/extensions/index.ts
 diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 --- a/src/acp/driver.ts
 +++ b/src/acp/driver.ts
-@@ -1136,6 +1136,7 @@ export class AcpDriver implements TurnDriver {
+@@ -153,6 +153,7 @@ interface ActiveTurn {
+|	 *  (the reporter's stopReason "stop" after a failed run_command). */
+|	sawToolError: boolean;
+|	lastToolError: { name: string; message: string } | null;
++	preemptCause?: string;
+|}
+|
+|/** Map our config knobs onto ACP session modes. skipPermissions=false also
+@@ -1052,6 +1053,7 @@ export class AcpDriver implements TurnDriver {
+|		// explicitly set value).
+|		outcome.promptAttempted ??= turn.promptStarted;
+|		outcome.promptTerminal ??= turn.sawResult;
++		outcome.recycleCause ??= turn.preemptCause;
+|		const flushed = turn.response.flush();
+|		if (flushed) {
+|			turn.textDeltas += 1;
+@@ -1268,6 +1270,7 @@ export class AcpDriver implements TurnDriver {
+|		}
+|		const cancelTimeoutMs = opts.cancelTimeoutMs ?? DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS;
+|		this.#log(`preempt:${cause}`, { sessionId: turn.sessionId, cancelTimeoutMs });
++		turn.preemptCause = cause;
+|		turn.aborted = true;
+|		turn.abortedBy = "signal";
+|		try {
+@@ -1305,6 +1308,7 @@ export class AcpDriver implements TurnDriver {
 |				conversationId: turn.sessionId,
 |				status: "ERROR",
 |				response: turn.response.text,
@@ -223,16 +249,16 @@ diff --git a/src/acp/driver.ts b/src/acp/driver.ts
 diff --git a/src/compaction-preempt.ts b/src/compaction-preempt.ts
 --- a/src/compaction-preempt.ts
 +++ b/src/compaction-preempt.ts
-@@ -3,7 +3,7 @@
-|// Tombstoned parks keep late delivery after the rotation; escalated calls
-|// are spared (agy holds their poll handle, the turn is not blocked on pi).
+@@ -4,7 +4,7 @@
+|// delivery too, since their result can only reach agy through the continuation
+|// the summary blocks.
 |
--import type { TurnDriver } from "./driver-types.js";
-+import type { TurnDriver, TurnOutcome } from "./driver-types.js";
-|import type { ToolRoundTrips } from "./provider.js";
+-import type { TurnDriver } from "./driver-types.ts";
++import type { TurnDriver, TurnOutcome } from "./driver-types.ts";
+|import type { ToolRoundTrips } from "./provider.ts";
 |
 |/** close() cause recorded in the recycle stats and the settled outcome
-@@ -24,6 +24,11 @@ export function isRoutinePreemptError(error?: string): boolean {
+@@ -26,6 +26,11 @@ export function isRoutinePreemptError(error?: string): boolean {
 |	);
 |}
 |
@@ -244,7 +270,7 @@ diff --git a/src/compaction-preempt.ts b/src/compaction-preempt.ts
 |export interface PreemptOpts {
 |	/** Bounds driver.close(): a stuck child teardown must not stall pi's
 |	 *  compaction flow, which awaits this handler. */
-@@ -68,7 +73,7 @@ async function closeParkedTurn(
+@@ -65,7 +70,7 @@ async function preemptParkedTurn(
 |	if (result === "timeout") {
 |		log?.(`${eventName}-close-timeout`, { closeTimeoutMs }, "warn");
 |	}
@@ -256,7 +282,7 @@ diff --git a/src/compaction-preempt.ts b/src/compaction-preempt.ts
 diff --git a/src/driver-types.ts b/src/driver-types.ts
 --- a/src/driver-types.ts
 +++ b/src/driver-types.ts
-@@ -118,6 +118,7 @@ export type DriverActivity =
+@@ -119,6 +119,7 @@ export type DriverActivity =
 |
 |export interface TurnOutcome {
 |	conversationId?: string;
@@ -267,7 +293,7 @@ diff --git a/src/driver-types.ts b/src/driver-types.ts
 diff --git a/src/driver.ts b/src/driver.ts
 --- a/src/driver.ts
 +++ b/src/driver.ts
-@@ -829,7 +829,7 @@ export class StreamDriver implements TurnDriver {
+@@ -834,7 +834,7 @@ export class StreamDriver implements TurnDriver {
 |		this.#failTurn(turn, message, label);
 |	}
 |
@@ -276,7 +302,7 @@ diff --git a/src/driver.ts b/src/driver.ts
 |		this.#settle(turn, {
 |			conversationId: turn.conversationId,
 |			status: "ERROR",
-@@ -839,6 +839,7 @@ export class StreamDriver implements TurnDriver {
+@@ -844,6 +844,7 @@ export class StreamDriver implements TurnDriver {
 |			finished: true,
 |			aborted: false,
 |			deadline,
@@ -284,7 +310,7 @@ diff --git a/src/driver.ts b/src/driver.ts
 |		});
 |	}
 |
-@@ -867,7 +868,8 @@ export class StreamDriver implements TurnDriver {
+@@ -872,7 +873,8 @@ export class StreamDriver implements TurnDriver {
 |		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 |		const turn = this.#active;
 |		if (turn && !turn.closed) {
@@ -297,16 +323,16 @@ diff --git a/src/driver.ts b/src/driver.ts
 diff --git a/src/provider.ts b/src/provider.ts
 --- a/src/provider.ts
 +++ b/src/provider.ts
-@@ -59,7 +59,7 @@ import path from "node:path";
-|import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
-|import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
-|import { buildImageNote, stagePromptImages } from "./prompt-images.js";
--import { FAIL_REASON_AGENT_END } from "./compaction-preempt.js";
-+import { COMPACTION_PREEMPT_CAUSE, FAIL_REASON_AGENT_END } from "./compaction-preempt.js";
+@@ -60,7 +60,7 @@ import path from "node:path";
+|import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.ts";
+|import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.ts";
+|import { buildImageNote, stagePromptImages } from "./prompt-images.ts";
+-import { FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.ts";
++import { COMPACTION_PREEMPT_CAUSE, FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.ts";
 |
 |const DEFAULT_TIMEOUT_MIN = 10;
 |
-@@ -1273,7 +1273,7 @@ export class ToolRoundTrips {
+@@ -1294,7 +1294,7 @@ export class ToolRoundTrips {
 |	/** Failed bridge parks: the pi tool keeps running and its toolResult will
 |	 *  arrive with the park already gone. Bounded; consumed by the
 |	 *  late-delivery path (see buildLateResultPrompt). */
@@ -315,7 +341,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |	#escalations = new EscalationRegistry();
 |	#escalateAfterMs: number | ((name: string) => number);
 |	#escalatedTimeoutMs: number | (() => number);
-@@ -1316,13 +1316,25 @@ export class ToolRoundTrips {
+@@ -1339,13 +1339,25 @@ export class ToolRoundTrips {
 |	}
 |
 |	/** Take and clear the tombstone for a failed park, if any. */
@@ -342,7 +368,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |	/** Poll view for an escalated call (undefined when the id never escalated:
 |	 *  fast calls settle synchronously and need no handle). */
 |	poll(callId: string): PollView | undefined {
-@@ -1468,7 +1480,7 @@ export class ToolRoundTrips {
+@@ -1502,7 +1514,7 @@ export class ToolRoundTrips {
 |	 *  handle, and the agy turn ending does NOT make the still-running pi tool
 |	 *  a failure. They settle through resolve(), their own 30m timer, or an
 |	 *  abort signal on the pi tool call. */
@@ -351,7 +377,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |		for (const id of [...this.#pending.keys()]) {
 |			const entry = this.#pending.get(id);
 |			if (entry?.kind === "approval") {
-@@ -1476,11 +1488,11 @@ export class ToolRoundTrips {
+@@ -1510,11 +1522,11 @@ export class ToolRoundTrips {
 |				continue;
 |			}
 |			if (entry?.kind === "bridge" && entry.escalated) continue;
@@ -365,7 +391,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |		const entry = this.#pending.get(callId);
 |		if (!entry) return;
 |		if (entry.kind === "rt") {
-@@ -1492,11 +1504,16 @@ export class ToolRoundTrips {
+@@ -1526,11 +1538,16 @@ export class ToolRoundTrips {
 |		clearTimeout(entry.timer);
 |		if (entry.escalateTimer) clearTimeout(entry.escalateTimer);
 |		if (entry.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
@@ -383,7 +409,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |				this.#dead.delete(oldest);
 |			}
 |		}
-@@ -1506,7 +1523,7 @@ export class ToolRoundTrips {
+@@ -1540,7 +1557,7 @@ export class ToolRoundTrips {
 |		}
 |		entry.reject!(new Error(reason));
 |		this.#getDriver().kickIdle();
@@ -392,7 +418,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |	}
 |
 |	/** Park the MCP call: inject into the live agy turn. Fast calls settle
-@@ -2190,7 +2207,7 @@ async function runTurnDriver(
+@@ -2232,7 +2249,7 @@ async function runTurnDriver(
 |	const late: LateToolResult[] = [];
 |	if (!ephemeral && !isContinuation) {
 |		for (const r of collectToolResults(context.messages, deps.roundTrips.deadIds)) {
@@ -401,7 +427,7 @@ diff --git a/src/provider.ts b/src/provider.ts
 |			if (dead)
 |				late.push({
 |					name: dead.name,
-@@ -2200,6 +2217,7 @@ async function runTurnDriver(
+@@ -2242,6 +2259,7 @@ async function runTurnDriver(
 |					images: r.images.length > 0 ? r.images : undefined,
 |				});
 |		}
@@ -437,7 +463,7 @@ if [[ "$mode" == --revert ]]; then
     target=original
 fi
 if [[ "$state" == "$target" ]]; then
-    printf 'Bridge %s is already %s.\n' "$version" "$state"
+    printf 'Bridge %s is already %s.\n' "$version" "$target"
     exit 0
 fi
 
