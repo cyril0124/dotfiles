@@ -24,7 +24,7 @@ type State = {
 	patches: { [string]: string },
 	loading_files: boolean,
 	loading_patch: boolean,
-	close_if_empty: boolean,
+	not_a_repo: boolean,
 	err: string?,
 	stopped: boolean,
 	list_seq: number,
@@ -164,13 +164,6 @@ local function load_files(state: State)
 		end
 		state.files = parse_numstat_z(res.stdout)
 		state.selected = 1
-		if #state.files == 0 and state.close_if_empty then
-			state.stopped = true
-			state.cx:toast("info", if state.side == "staged" then "No staged changes." else "No unstaged changes.")
-			state.cx:exit(0)
-			return
-		end
-		state.close_if_empty = false
 		if #state.files > 0 then
 			load_patch(state, state.files[1])
 		else
@@ -183,6 +176,7 @@ local function resolve_repo_and_load(state: State, start_cwd: string)
 	state.list_seq += 1
 	local seq = state.list_seq
 	state.loading_files = true
+	state.not_a_repo = false
 	state.err = nil
 
 	tern.process.run(
@@ -193,16 +187,16 @@ local function resolve_repo_and_load(state: State, start_cwd: string)
 				return
 			end
 			if res.status ~= 0 then
-				state.stopped = true
-				state.cx:toast("info", "Not a git repository.")
-				state.cx:exit(0)
+				state.loading_files = false
+				state.not_a_repo = true
+				state.cx:render()
 				return
 			end
 			local root = string.gsub(res.stdout, "%s+$", "")
 			if root == "" then
-				state.stopped = true
-				state.cx:toast("info", "Not a git repository.")
-				state.cx:exit(0)
+				state.loading_files = false
+				state.not_a_repo = true
+				state.cx:render()
 				return
 			end
 			state.repo = root
@@ -272,8 +266,7 @@ tern.block.define("diff-viewer", {
 			start_cwd = if type(saved) == "table" and type(saved.repo) == "string" then saved.repo else (cx.cwd or ".")
 		end
 		local raw_side = args[2]
-		local fresh_launch = raw_side == "staged" or raw_side == "unstaged"
-		if not fresh_launch then
+		if raw_side ~= "staged" and raw_side ~= "unstaged" then
 			raw_side = if type(saved) == "table" and (saved.side == "staged" or saved.side == "unstaged")
 				then saved.side
 				else "unstaged"
@@ -295,7 +288,7 @@ tern.block.define("diff-viewer", {
 			patches = {},
 			loading_files = true,
 			loading_patch = false,
-			close_if_empty = fresh_launch,
+			not_a_repo = false,
 			err = nil,
 			stopped = false,
 			list_seq = 0,
@@ -306,10 +299,30 @@ tern.block.define("diff-viewer", {
 	end,
 
 	title = function(state: State): string?
+		if state.not_a_repo then
+			return "Git Diff (not a repo)"
+		end
 		return "Git Diff (" .. state.side .. " · " .. tostring(#state.files) .. ")"
 	end,
 
 	view = function(state: State, cx: BlockCx): BlockView
+		if state.not_a_repo then
+			return {
+				main = ui.col({
+					ui.node("empty", {
+						key = "not-repo",
+						grow = 1,
+						icon = "branch",
+						title = "Not a git repository",
+						text = state.repo,
+					}),
+				}),
+				dock = ui.col({
+					ui.text({ ui.span("q / Esc / Enter / Space close", "muted") }),
+				}),
+			}
+		end
+
 		local entry = state.files[state.selected]
 		local selected_id = if entry ~= nil then LIST_ITEM_PREFIX .. tostring(state.selected) else nil
 		local max_lines = math.max(8, cx.rows - 6)
@@ -333,12 +346,13 @@ tern.block.define("diff-viewer", {
 		elseif state.loading_files or state.loading_patch then
 			body = ui.progress(nil, "Loading diff…")
 		elseif entry == nil then
+			local other_side = if state.side == "staged" then "unstaged" else "staged"
 			body = ui.node("empty", {
 				key = "patch",
 				grow = 1,
 				icon = "branch",
 				title = "No " .. state.side .. " changes",
-				text = "Press s to switch side, or q to close.",
+				text = "Press s to switch to " .. other_side .. ", or q / Esc to close.",
 			})
 		elseif entry.binary then
 			body = ui.node("empty", {
@@ -393,6 +407,13 @@ tern.block.define("diff-viewer", {
 			state.stopped = true
 			cx:exit(0)
 			return true
+		elseif state.not_a_repo then
+			if key.name == "enter" or key.name == "space" then
+				state.stopped = true
+				cx:exit(0)
+				return true
+			end
+			return false
 		elseif key.name == "down" or k == "j" then
 			select_index(state, state.selected + 1)
 		elseif key.name == "up" or k == "k" then
@@ -403,7 +424,6 @@ tern.block.define("diff-viewer", {
 			select_index(state, #state.files)
 		elseif key.name == "tab" or k == "s" then
 			state.side = if state.side == "staged" then "unstaged" else "staged"
-			state.close_if_empty = false
 			load_files(state)
 		elseif k == "m" then
 			state.mode = if state.mode == "auto" then "split" elseif state.mode == "split" then "unified" else "auto"
