@@ -2,6 +2,14 @@ schema = 1
 id = "workspace-tools"
 name = "Workspace Tools"
 version = "0.1.0"
-description = "Tab ordering, agent and session cycling, and floating scratch/diffnav panes."
+description = "Tab ordering, agent and session cycling, scratch float, and native git diff viewer."
 icon = "terminal"
 window = "window.luau"
+host = "host.luau"
+styles = ["style.css"]
+
+[[blocks]]
+id = "diff-viewer"
+title = "Git Diff"
+icon = "branch"
+palette = false

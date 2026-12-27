@@ -130,9 +130,51 @@ local function open_float_command(cx: WindowCx, command: string?, size: { number
 	cx.layout:focus(pane)
 end
 
-local DIFFNAV_STAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --staged --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No staged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --staged --ignore-submodules=dirty | diffnav; fi"
+local DIFF_BLOCK_KIND = "workspace-tools.diff-viewer"
 
-local DIFFNAV_UNSTAGED = "if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '%s\\n' 'Not a git repository.' 'Press any key to close.'; bash -c 'read -rsn1'; elif git diff --quiet --ignore-submodules=dirty; then printf '%s\\n' 'No unstaged changes.' 'Press any key to close.'; bash -c 'read -rsn1'; else git diff --ignore-submodules=dirty | diffnav; fi"
+local function has_side_changes(status: GitStatus, side: "staged" | "unstaged"): boolean
+	if side == "staged" then
+		return #status.staged > 0
+	end
+	for _, f in status.unstaged do
+		if f.unstaged ~= "untracked" and f.unstaged ~= "?" then
+			return true
+		end
+	end
+	return false
+end
+
+local function open_native_diff(cx: WindowCx, side: "staged" | "unstaged")
+	if cx.session:focused() == nil then
+		return
+	end
+	cx.git:repo("@focused"):next(function(repo: GitRepo?, _repo_err: string?, repo_cx: WindowCx?)
+		if repo_cx == nil then
+			return
+		end
+		if repo == nil then
+			repo_cx:toast("info", "Not a git repository.")
+			return
+		end
+		local root = repo.root
+		repo_cx.git:status(repo):next(function(status: GitStatus?, status_err: string?, status_cx: WindowCx?)
+			if status_cx == nil then
+				return
+			end
+			if status == nil then
+				status_cx:toast("error", "Git status failed", status_err)
+				return
+			end
+			if not has_side_changes(status, side) then
+				status_cx:toast("info", if side == "staged" then "No staged changes." else "No unstaged changes.")
+				return
+			end
+			if status_cx:new_block(DIFF_BLOCK_KIND, { root, side }, "over") == nil then
+				status_cx:toast("error", "Diff viewer block is not loaded", "Run: tern plugin reload workspace-tools")
+			end
+		end)
+	end)
+end
 
 type BlockChoice = PickItem & {
 	command: string,
@@ -335,19 +377,19 @@ tern.command({
 })
 
 tern.command({
-	id = "diffnav-staged",
-	title = "Git Diff Staged (diffnav Float)",
+	id = "diff-staged",
+	title = "Git Diff Staged (Native)",
 	icon = "branch",
 	run = function(cx: WindowCx)
-		open_float_command(cx, DIFFNAV_STAGED, { 0.92, 0.92 })
+		open_native_diff(cx, "staged")
 	end,
 })
 
 tern.command({
-	id = "diffnav-unstaged",
-	title = "Git Diff Unstaged (diffnav Float)",
+	id = "diff-unstaged",
+	title = "Git Diff Unstaged (Native)",
 	icon = "branch",
 	run = function(cx: WindowCx)
-		open_float_command(cx, DIFFNAV_UNSTAGED, { 0.92, 0.92 })
+		open_native_diff(cx, "unstaged")
 	end,
 })
