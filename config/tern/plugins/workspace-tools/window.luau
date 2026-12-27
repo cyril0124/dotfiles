@@ -132,48 +132,16 @@ end
 
 local DIFF_BLOCK_KIND = "workspace-tools.diff-viewer"
 
-local function has_side_changes(status: GitStatus, side: "staged" | "unstaged"): boolean
-	if side == "staged" then
-		return #status.staged > 0
-	end
-	for _, f in status.unstaged do
-		if f.unstaged ~= "untracked" and f.unstaged ~= "?" then
-			return true
-		end
-	end
-	return false
-end
-
 local function open_native_diff(cx: WindowCx, side: "staged" | "unstaged")
-	if cx.session:focused() == nil then
+	local focused = cx.session:focused()
+	if focused == nil then
 		return
 	end
-	cx.git:repo("@focused"):next(function(repo: GitRepo?, _repo_err: string?, repo_cx: WindowCx?)
-		if repo_cx == nil then
-			return
-		end
-		if repo == nil then
-			repo_cx:toast("info", "Not a git repository.")
-			return
-		end
-		local root = repo.root
-		repo_cx.git:status(repo):next(function(status: GitStatus?, status_err: string?, status_cx: WindowCx?)
-			if status_cx == nil then
-				return
-			end
-			if status == nil then
-				status_cx:toast("error", "Git status failed", status_err)
-				return
-			end
-			if not has_side_changes(status, side) then
-				status_cx:toast("info", if side == "staged" then "No staged changes." else "No unstaged changes.")
-				return
-			end
-			if status_cx:new_block(DIFF_BLOCK_KIND, { root, side }, "over") == nil then
-				status_cx:toast("error", "Diff viewer block is not loaded", "Run: tern plugin reload workspace-tools")
-			end
-		end)
-	end)
+	local info = cx.session:pane(focused)
+	local cwd = if info ~= nil and info.cwd ~= nil and info.cwd ~= "" then info.cwd else ""
+	if cx:new_block(DIFF_BLOCK_KIND, { cwd, side }, "over") == nil then
+		cx:toast("error", "Diff viewer block is not loaded on this host", "Run: tern plugin reload workspace-tools")
+	end
 end
 
 type BlockChoice = PickItem & {

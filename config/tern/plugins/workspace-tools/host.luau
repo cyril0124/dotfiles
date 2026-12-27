@@ -24,6 +24,7 @@ type State = {
 	patches: { [string]: string },
 	loading_files: boolean,
 	loading_patch: boolean,
+	close_if_empty: boolean,
 	err: string?,
 	stopped: boolean,
 	list_seq: number,
@@ -163,12 +164,51 @@ local function load_files(state: State)
 		end
 		state.files = parse_numstat_z(res.stdout)
 		state.selected = 1
+		if #state.files == 0 and state.close_if_empty then
+			state.stopped = true
+			state.cx:toast("info", if state.side == "staged" then "No staged changes." else "No unstaged changes.")
+			state.cx:exit(0)
+			return
+		end
+		state.close_if_empty = false
 		if #state.files > 0 then
 			load_patch(state, state.files[1])
 		else
 			state.cx:render()
 		end
 	end)
+end
+
+local function resolve_repo_and_load(state: State, start_cwd: string)
+	state.list_seq += 1
+	local seq = state.list_seq
+	state.loading_files = true
+	state.err = nil
+
+	tern.process.run(
+		{ "git", "rev-parse", "--show-toplevel" },
+		{ cwd = start_cwd, timeout_ms = 5000 },
+		function(res: ProcessResult)
+			if state.stopped or seq ~= state.list_seq then
+				return
+			end
+			if res.status ~= 0 then
+				state.stopped = true
+				state.cx:toast("info", "Not a git repository.")
+				state.cx:exit(0)
+				return
+			end
+			local root = string.gsub(res.stdout, "%s+$", "")
+			if root == "" then
+				state.stopped = true
+				state.cx:toast("info", "Not a git repository.")
+				state.cx:exit(0)
+				return
+			end
+			state.repo = root
+			load_files(state)
+		end
+	)
 end
 
 local function select_index(state: State, idx: number)
@@ -227,12 +267,13 @@ tern.block.define("diff-viewer", {
 	font = "sans",
 
 	init = function(cx: BlockCx, args: { string }, saved: any): State
-		local repo = args[1]
-		if repo == nil or repo == "" then
-			repo = if type(saved) == "table" and type(saved.repo) == "string" then saved.repo else (cx.cwd or ".")
+		local start_cwd = args[1]
+		if start_cwd == nil or start_cwd == "" then
+			start_cwd = if type(saved) == "table" and type(saved.repo) == "string" then saved.repo else (cx.cwd or ".")
 		end
 		local raw_side = args[2]
-		if raw_side ~= "staged" and raw_side ~= "unstaged" then
+		local fresh_launch = raw_side == "staged" or raw_side == "unstaged"
+		if not fresh_launch then
 			raw_side = if type(saved) == "table" and (saved.side == "staged" or saved.side == "unstaged")
 				then saved.side
 				else "unstaged"
@@ -245,7 +286,7 @@ tern.block.define("diff-viewer", {
 
 		local state: State = {
 			cx = cx,
-			repo = repo,
+			repo = start_cwd,
 			side = raw_side :: Side,
 			mode = mode,
 			wrap = wrap,
@@ -254,12 +295,13 @@ tern.block.define("diff-viewer", {
 			patches = {},
 			loading_files = true,
 			loading_patch = false,
+			close_if_empty = fresh_launch,
 			err = nil,
 			stopped = false,
 			list_seq = 0,
 			patch_seq = 0,
 		}
-		load_files(state)
+		resolve_repo_and_load(state, start_cwd)
 		return state
 	end,
 
@@ -296,7 +338,7 @@ tern.block.define("diff-viewer", {
 				grow = 1,
 				icon = "branch",
 				title = "No " .. state.side .. " changes",
-				text = "Press Tab to switch side, or q to close.",
+				text = "Press s to switch side, or q to close.",
 			})
 		elseif entry.binary then
 			body = ui.node("empty", {
@@ -361,6 +403,7 @@ tern.block.define("diff-viewer", {
 			select_index(state, #state.files)
 		elseif key.name == "tab" or k == "s" then
 			state.side = if state.side == "staged" then "unstaged" else "staged"
+			state.close_if_empty = false
 			load_files(state)
 		elseif k == "m" then
 			state.mode = if state.mode == "auto" then "split" elseif state.mode == "split" then "unified" else "auto"
