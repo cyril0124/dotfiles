@@ -7,6 +7,22 @@
   "focus_edge": "Wrap",
   "density": "Islands",
   "surface_fold_finished": true,
+  "lenses_disabled": [
+    "files.ls",
+    "git.status",
+    "git.diff",
+    "git.branch",
+    "git.tag",
+    "git.remote",
+    "git.transfer",
+    "git.files",
+    "git.log",
+    "git.show",
+    "git.reflog",
+    "git.stash",
+    "git.blame",
+    "git.shortlog"
+  ],
   "shell": "zsh",
   "keybinds": {
     "ctrl+a>,": "rename_tab",
