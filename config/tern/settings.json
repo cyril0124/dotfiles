@@ -33,6 +33,7 @@
     "ctrl+a>_": "plugin.workspace-tools.split-right-picker",
     "ctrl+a>c": "plugin.workspace-tools.new-tab-picker",
     "ctrl+a>down": "plugin.pane-focus-wrap.down",
+    "ctrl+a>e": "files",
     "ctrl+a>enter": "open_scrollback",
     "ctrl+a>f": "plugin.workspace-tools.diff-staged",
     "ctrl+a>h": "plugin.pane-focus-wrap.left",
