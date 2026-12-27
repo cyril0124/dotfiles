@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+VENV_DIR="${MIJIA_CTL_VENV:-$HOME/.local/share/mijia-ctl/venv}"
+PYTHON_BIN="$VENV_DIR/bin/python"
+SDK_SPEC="miloco-miot @ git+https://github.com/XiaoMi/xiaomi-miloco.git#subdirectory=backend/miot"
+
+setup_venv() {
+  local upgrade_flag=()
+  if [ "${1:-}" = "--upgrade" ]; then
+    upgrade_flag=(--upgrade --reinstall-package miloco-miot)
+  fi
+
+  command -v uv >/dev/null 2>&1 || {
+    printf 'ERROR: uv is required to bootstrap mijia-ctl (https://docs.astral.sh/uv/)\n' >&2
+    exit 1
+  }
+
+  mkdir -p "$(dirname -- "$VENV_DIR")"
+  if [ ! -x "$PYTHON_BIN" ]; then
+    uv venv --python ">=3.11,<3.15" "$VENV_DIR"
+  fi
+  uv pip install --python "$PYTHON_BIN" "${upgrade_flag[@]}" "$SDK_SPEC"
+}
+
+if [ "${1:-}" = "setup" ]; then
+  shift
+  setup_venv "${1:-}"
+  printf 'mijia-ctl environment ready: %s\n' "$VENV_DIR"
+  exit 0
+fi
+
+if [ ! -x "$PYTHON_BIN" ]; then
+  printf 'Bootstrapping mijia-ctl environment at %s...\n' "$VENV_DIR" >&2
+  setup_venv
+fi
+
+export MIJIA_CTL_BIN="$SCRIPT_PATH"
+exec "$PYTHON_BIN" "$SCRIPT_DIR/mijia_ctl.py" "$@"

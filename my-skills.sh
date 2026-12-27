@@ -57,6 +57,7 @@ LOCAL_SKILLS=(
   "gui-screenshot"
   "explain-by-questions"
   "x-search"
+  "mijia"
 )
 
 REMOTE_SKILLS=(
