@@ -22,6 +22,7 @@
 	border-bottom: 2px solid var(--accent);
 }
 
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-card,
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-diff {
 	flex-shrink: 0;
 }

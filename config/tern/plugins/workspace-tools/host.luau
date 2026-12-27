@@ -3,7 +3,7 @@
 local ui = tern.ui
 
 type Side = "staged" | "unstaged"
-type DiffMode = "auto" | "split" | "unified"
+type DiffMode = "split" | "unified"
 type FocusPanel = "tree" | "diff"
 
 type FileEntry = {
@@ -33,6 +33,7 @@ type VisibleRow = {
 	collapsed: boolean?,
 	file_count: number?,
 	file: FileEntry?,
+	file_order: number?,
 }
 
 type State = {
@@ -48,31 +49,67 @@ type State = {
 	searching: boolean,
 	files: { FileEntry },
 	rows: { VisibleRow },
+	ordered_files: { FileEntry },
 	cursor: number,
 	active_file: FileEntry?,
+	active_order: number,
 	collapsed: { [string]: boolean },
+	folded_cards: { [string]: boolean },
 	patches: { [string]: string },
+	patch_lines: { [string]: number },
+	scroll_pct: number,
+	suppress_scroll_sync_until: number,
 	loading_files: boolean,
-	loading_patch: boolean,
 	not_a_repo: boolean,
 	err: string?,
 	stopped: boolean,
 	list_seq: number,
-	patch_seq: number,
 }
 
 local LIST_ITEM_PREFIX = "main.diff-split.sidebar.files."
 local SEARCH_INPUT_ID = "main.diff-split.sidebar.search"
+local LARGE_FILE_LINES = 600
+local LARGE_FILE_BYTES = 49152
+local STREAM_BUDGET_BYTES = 220000
 
-local function scroll_target_id(state: State): string
+local function scroll_container_id(state: State): string
 	if state.show_tree then
-		return "main.diff-split.viewer.patch-scroll.patch"
+		return "main.diff-split.viewer.patch-scroll"
 	end
-	return "main.viewer.patch-scroll.patch"
+	return "main.viewer.patch-scroll"
+end
+
+local function file_card_id(state: State, order_idx: number): string
+	return scroll_container_id(state) .. ".f" .. tostring(order_idx)
+end
+
+local function scroll_anchor_id(state: State): string
+	if #state.ordered_files > 0 then
+		return file_card_id(state, 1)
+	end
+	return scroll_container_id(state) .. ".empty-state"
 end
 
 local function scroll_diff(state: State, cx: BlockCx, dir: "line-up" | "line-down" | "page-up" | "page-down" | "start" | "end")
-	cx:frame({ { "scroll", scroll_target_id(state), dir } })
+	cx:frame({ { "scroll", scroll_anchor_id(state), dir } })
+end
+
+local function scroll_half_page(state: State, cx: BlockCx, dir: "line-down" | "line-up")
+	local steps = math.clamp(math.floor((cx.rows - 8) / 2), 6, 16)
+	local target = scroll_anchor_id(state)
+	local ops: { any } = {}
+	for _ = 1, steps do
+		table.insert(ops, { "scroll", target, dir })
+	end
+	cx:frame(ops)
+end
+
+local function reveal_file_card(state: State, cx: BlockCx, order_idx: number)
+	if order_idx < 1 or order_idx > #state.ordered_files then
+		return
+	end
+	state.suppress_scroll_sync_until = tern.now() + 260
+	cx:frame({ { "reveal", file_card_id(state, order_idx), "start" } })
 end
 
 local function parse_numstat_z(stdout: string): { FileEntry }
@@ -159,6 +196,76 @@ local function parse_name_status_z(stdout: string): { [string]: string }
 	return statuses
 end
 
+local function extract_chunk_path(chunk: string): string?
+	local rename_to = string.match(chunk, "\nrename to ([^\n]+)")
+	if rename_to ~= nil then
+		return rename_to
+	end
+	local plus_path = string.match(chunk, "\n%+%+%+ b/([^\n]+)")
+	if plus_path ~= nil then
+		return plus_path
+	end
+	local minus_path = string.match(chunk, "\n%-%-%- a/([^\n]+)")
+	if minus_path ~= nil then
+		return minus_path
+	end
+	local first_line = string.match(chunk, "^([^\n]+)")
+	if first_line ~= nil then
+		local b_path = string.match(first_line, " b/(.+)$")
+		if b_path ~= nil then
+			return b_path
+		end
+	end
+	return nil
+end
+
+local function split_unified_diff(stdout: string, entries: { FileEntry }): { [string]: string }
+	local result: { [string]: string } = {}
+	if stdout == "" then
+		return result
+	end
+
+	local chunks: { string } = {}
+	local start_idx = string.find(stdout, "diff --git ", 1, true)
+	if start_idx == nil then
+		return result
+	end
+
+	while start_idx ~= nil do
+		local next_idx = string.find(stdout, "\ndiff --git ", start_idx + 1, true)
+		if next_idx ~= nil then
+			table.insert(chunks, string.sub(stdout, start_idx, next_idx))
+			start_idx = next_idx + 1
+		else
+			table.insert(chunks, string.sub(stdout, start_idx))
+			start_idx = nil
+		end
+	end
+
+	local entry_set: { [string]: boolean } = {}
+	for _, e in entries do
+		entry_set[e.path] = true
+	end
+
+	for i, chunk in chunks do
+		local path = extract_chunk_path(chunk)
+		if path ~= nil and entry_set[path] then
+			result[path] = chunk
+		elseif #chunks == #entries and entries[i] ~= nil then
+			result[entries[i].path] = chunk
+		end
+	end
+	return result
+end
+
+local function count_lines(text: string): number
+	local n = 0
+	for _ in string.gmatch(text, "\n") do
+		n += 1
+	end
+	return n
+end
+
 local function split_segments(path: string): { string }
 	local parts: { string } = {}
 	for part in string.gmatch(path, "[^/]+") do
@@ -219,7 +326,11 @@ local function count_tree_files(dir: TreeDir): number
 	return total
 end
 
-local function build_visible_rows(files: { FileEntry }, query: string, collapsed: { [string]: boolean }): { VisibleRow }
+local function build_visible_rows(
+	files: { FileEntry },
+	query: string,
+	collapsed: { [string]: boolean }
+): ({ VisibleRow }, { FileEntry })
 	local root: TreeDir = { name = "", path = "", dirs = {}, files = {}, file_count = 0 }
 	for _, entry in files do
 		if matches_query(entry.path, query) then
@@ -243,6 +354,7 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 	count_tree_files(root)
 
 	local rows: { VisibleRow } = {}
+	local ordered_files: { FileEntry } = {}
 	local force_expand = query ~= ""
 
 	local function walk(dir: TreeDir, depth: number, parent_dir: string?)
@@ -275,6 +387,7 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 				collapsed = is_collapsed,
 				file_count = sub.file_count,
 				file = nil,
+				file_order = nil,
 			})
 			if not is_collapsed then
 				walk(sub, depth + 1, sub.path)
@@ -285,6 +398,8 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 			local parts = split_segments(f.path)
 			local base = parts[#parts] or f.path
 			local idx = #rows + 1
+			table.insert(ordered_files, f)
+			local order_idx = #ordered_files
 			table.insert(rows, {
 				kind = "file",
 				key = "r" .. tostring(idx),
@@ -295,61 +410,50 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 				collapsed = nil,
 				file_count = nil,
 				file = f,
+				file_order = order_idx,
 			})
 		end
 	end
 
 	walk(root, 0, nil)
-	return rows
+	return rows, ordered_files
 end
 
 local function patch_key(side: Side, path: string): string
 	return side .. "\0" .. path
 end
 
-local function load_patch(state: State, entry: FileEntry)
-	state.active_file = entry
+local function is_card_folded(state: State, entry: FileEntry): boolean
+	local explicit = state.folded_cards[entry.path]
+	if explicit ~= nil then
+		return explicit
+	end
 	if entry.binary then
-		state.loading_patch = false
-		state.cx:render()
-		return
+		return false
 	end
 	local key = patch_key(state.side, entry.path)
-	if state.patches[key] ~= nil then
-		state.loading_patch = false
-		state.cx:render()
-		return
-	end
-	state.patch_seq += 1
-	local seq = state.patch_seq
-	state.loading_patch = true
-	state.cx:render()
+	local patch = state.patches[key] or ""
+	local lines = state.patch_lines[key] or 0
+	return lines > LARGE_FILE_LINES or #patch > LARGE_FILE_BYTES
+end
 
-	local argv: { string } = { "git", "diff" }
-	if state.side == "staged" then
-		table.insert(argv, "--staged")
+local function estimate_card_weight(state: State, entry: FileEntry): number
+	if entry.binary or is_card_folded(state, entry) then
+		return 4
 	end
-	table.insert(argv, "--no-color")
-	table.insert(argv, "--ignore-submodules=dirty")
-	table.insert(argv, "--")
-	if entry.old_path ~= nil then
-		table.insert(argv, entry.old_path)
-	end
-	table.insert(argv, entry.path)
+	local key = patch_key(state.side, entry.path)
+	local raw_lines = state.patch_lines[key] or 1
+	local body_rows = if state.mode == "split" then math.max(2, math.ceil(raw_lines * 0.62)) else math.max(2, raw_lines)
+	return 3 + body_rows
+end
 
-	tern.process.run(argv, { cwd = state.repo, timeout_ms = 10000 }, function(res: ProcessResult)
-		if state.stopped or seq ~= state.patch_seq then
-			return
+local function find_row_for_file(rows: { VisibleRow }, path: string): (number?, number?)
+	for i, row in rows do
+		if row.kind == "file" and row.id == path then
+			return i, row.file_order
 		end
-		state.loading_patch = false
-		if res.status ~= 0 then
-			state.err = if res.stderr ~= "" then res.stderr else "git diff failed"
-		else
-			state.err = nil
-			state.patches[key] = res.stdout
-		end
-		state.cx:render()
-	end)
+	end
+	return nil, nil
 end
 
 local function first_file_row_index(rows: { VisibleRow }): number
@@ -361,28 +465,67 @@ local function first_file_row_index(rows: { VisibleRow }): number
 	return if #rows > 0 then 1 else 0
 end
 
-local function rebuild_rows(state: State, keep_row_id: string?)
-	state.rows = build_visible_rows(state.files, state.query, state.collapsed)
+local function last_file_row_index(rows: { VisibleRow }): number
+	for i = #rows, 1, -1 do
+		if rows[i].kind == "file" then
+			return i
+		end
+	end
+	return if #rows > 0 then #rows else 0
+end
+
+local function set_active_row(state: State, idx: number, should_reveal: boolean)
 	if #state.rows == 0 then
 		state.cursor = 0
+		state.active_file = nil
+		state.active_order = 0
+		return
+	end
+	local clamped = math.clamp(idx, 1, #state.rows)
+	state.cursor = clamped
+	local row = state.rows[clamped]
+	if row ~= nil and row.file ~= nil and row.file_order ~= nil then
+		state.active_file = row.file
+		state.active_order = row.file_order
+		if should_reveal then
+			reveal_file_card(state, state.cx, row.file_order)
+		end
+	end
+end
+
+local function rebuild_rows(state: State, keep_row_id: string?, should_reveal: boolean)
+	local rows, ordered_files = build_visible_rows(state.files, state.query, state.collapsed)
+	state.rows = rows
+	state.ordered_files = ordered_files
+	if #rows == 0 then
+		state.cursor = 0
+		state.active_file = nil
+		state.active_order = 0
 		return
 	end
 	if keep_row_id ~= nil then
-		for i, row in state.rows do
+		for i, row in rows do
 			if row.id == keep_row_id then
-				state.cursor = i
-				if row.file ~= nil and (state.active_file == nil or state.active_file.path ~= row.file.path) then
-					load_patch(state, row.file)
-				end
+				set_active_row(state, i, should_reveal)
 				return
 			end
 		end
 	end
-	local file_idx = first_file_row_index(state.rows)
-	state.cursor = file_idx
-	local row = state.rows[file_idx]
-	if row ~= nil and row.file ~= nil then
-		load_patch(state, row.file)
+	local file_idx = first_file_row_index(rows)
+	set_active_row(state, file_idx, should_reveal)
+end
+
+local function step_file(state: State, dir: number)
+	if #state.rows == 0 then
+		return
+	end
+	local i = state.cursor + dir
+	while i >= 1 and i <= #state.rows do
+		if state.rows[i].kind == "file" then
+			set_active_row(state, i, true)
+			return
+		end
+		i += dir
 	end
 end
 
@@ -390,19 +533,23 @@ local function load_files(state: State)
 	state.list_seq += 1
 	local seq = state.list_seq
 	state.loading_files = true
-	state.loading_patch = false
 	state.err = nil
 	state.files = {}
 	state.rows = {}
+	state.ordered_files = {}
 	state.cursor = 0
 	state.active_file = nil
+	state.active_order = 0
+	state.scroll_pct = 0
 	state.cx:render()
 
 	local numstat_argv: { string } = { "git", "diff" }
 	local status_argv: { string } = { "git", "diff" }
+	local diff_argv: { string } = { "git", "-c", "core.quotepath=false", "diff" }
 	if state.side == "staged" then
 		table.insert(numstat_argv, "--staged")
 		table.insert(status_argv, "--staged")
+		table.insert(diff_argv, "--staged")
 	end
 	table.insert(numstat_argv, "--numstat")
 	table.insert(numstat_argv, "-z")
@@ -412,21 +559,25 @@ local function load_files(state: State)
 	table.insert(status_argv, "-z")
 	table.insert(status_argv, "--ignore-submodules=dirty")
 
+	table.insert(diff_argv, "--no-color")
+	table.insert(diff_argv, "--ignore-submodules=dirty")
+
 	local parsed_entries: { FileEntry }? = nil
 	local status_map: { [string]: string }? = nil
-	local numstat_err: string? = nil
+	local full_diff_text: string? = nil
+	local fatal_err: string? = nil
 
 	local function finish_if_ready()
 		if state.stopped or seq ~= state.list_seq then
 			return
 		end
-		if numstat_err ~= nil then
+		if fatal_err ~= nil then
 			state.loading_files = false
-			state.err = numstat_err
+			state.err = fatal_err
 			state.cx:render()
 			return
 		end
-		if parsed_entries == nil or status_map == nil then
+		if parsed_entries == nil or status_map == nil or full_diff_text == nil then
 			return
 		end
 		for _, entry in parsed_entries do
@@ -435,9 +586,15 @@ local function load_files(state: State)
 				entry.status = code
 			end
 		end
+		local split_patches = split_unified_diff(full_diff_text, parsed_entries)
+		for path, chunk in split_patches do
+			local key = patch_key(state.side, path)
+			state.patches[key] = chunk
+			state.patch_lines[key] = count_lines(chunk)
+		end
 		state.loading_files = false
 		state.files = parsed_entries
-		rebuild_rows(state, nil)
+		rebuild_rows(state, nil, false)
 		state.cx:render()
 	end
 
@@ -446,7 +603,7 @@ local function load_files(state: State)
 			return
 		end
 		if res.status ~= 0 then
-			numstat_err = if res.stderr ~= "" then res.stderr else "git diff --numstat failed"
+			fatal_err = if res.stderr ~= "" then res.stderr else "git diff --numstat failed"
 		else
 			parsed_entries = parse_numstat_z(res.stdout)
 		end
@@ -458,6 +615,18 @@ local function load_files(state: State)
 			return
 		end
 		status_map = if res.status == 0 then parse_name_status_z(res.stdout) else {}
+		finish_if_ready()
+	end)
+
+	tern.process.run(diff_argv, { cwd = state.repo, timeout_ms = 15000 }, function(res: ProcessResult)
+		if state.stopped or seq ~= state.list_seq then
+			return
+		end
+		if res.status ~= 0 then
+			fatal_err = if res.stderr ~= "" then res.stderr else "git diff failed"
+		else
+			full_diff_text = res.stdout
+		end
 		finish_if_ready()
 	end)
 end
@@ -495,53 +664,13 @@ local function resolve_repo_and_load(state: State, start_cwd: string)
 	)
 end
 
-local function select_row(state: State, idx: number)
-	if #state.rows == 0 then
-		return
-	end
-	local clamped = math.clamp(idx, 1, #state.rows)
-	state.cursor = clamped
-	local row = state.rows[clamped]
-	if row ~= nil and row.file ~= nil then
-		if state.active_file == nil or state.active_file.path ~= row.file.path then
-			load_patch(state, row.file)
-		end
-	end
-end
-
-local function step_file(state: State, dir: number)
-	if #state.rows == 0 then
-		return
-	end
-	local i = state.cursor + dir
-	while i >= 1 and i <= #state.rows do
-		if state.rows[i].kind == "file" then
-			select_row(state, i)
-			return
-		end
-		i += dir
-	end
-end
-
 local function toggle_dir(state: State, dir_path: string, force_collapse: boolean?)
 	if state.query ~= "" then
 		return
 	end
 	local next_state = if force_collapse ~= nil then force_collapse else not (state.collapsed[dir_path] == true)
 	state.collapsed[dir_path] = if next_state then true else nil
-	rebuild_rows(state, dir_path)
-end
-
-local function jump_to_parent_dir(state: State, parent_path: string?)
-	if parent_path == nil then
-		return
-	end
-	for i, row in state.rows do
-		if row.kind == "dir" and row.id == parent_path then
-			state.cursor = i
-			return
-		end
-	end
+	rebuild_rows(state, dir_path, false)
 end
 
 local function open_active_file(state: State, cx: BlockCx)
@@ -641,6 +770,128 @@ local function build_tree_items(state: State): { Node }
 	return items
 end
 
+local function build_diff_stream_cards(state: State): { Node }
+	local cards: { Node } = {}
+	local used_bytes = 0
+
+	for i, entry in state.ordered_files do
+		local icon, tone, badge_token = status_style(entry.status)
+		local head_spans: { Span | string } = {
+			ui.span(entry.status, badge_token),
+			"  ",
+		}
+		if entry.old_path ~= nil then
+			table.insert(head_spans, ui.span(entry.old_path .. " -> ", "muted path"))
+		end
+		table.insert(head_spans, ui.span(entry.path, "strong path"))
+
+		local meta_parts: { string } = {}
+		if entry.binary then
+			table.insert(meta_parts, "binary")
+		else
+			if (entry.added or 0) > 0 then
+				table.insert(meta_parts, "+" .. tostring(entry.added))
+			end
+			if (entry.removed or 0) > 0 then
+				table.insert(meta_parts, "-" .. tostring(entry.removed))
+			end
+		end
+		local meta = table.concat(meta_parts, " ")
+
+		local key = patch_key(state.side, entry.path)
+		local patch = state.patches[key] or ""
+		local lines = state.patch_lines[key] or 0
+		local folded = is_card_folded(state, entry)
+
+		local card_children: { Node }
+		if entry.binary then
+			card_children = {
+				ui.text({ ui.span("Binary file changed", "muted") }),
+			}
+		elseif folded then
+			local note = "Folded (" .. tostring(lines) .. " lines) — click header or press z to expand"
+			card_children = {
+				ui.text({ ui.span(note, "muted") }),
+			}
+		elseif used_bytes + #patch > STREAM_BUDGET_BYTES and i > 1 and state.folded_cards[entry.path] ~= false then
+			local note = "Deferred for smooth scrolling (" .. tostring(lines) .. " lines) — click header or press z to expand"
+			card_children = {
+				ui.text({ ui.span(note, "muted") }),
+			}
+			folded = true
+		else
+			used_bytes += #patch
+			card_children = {
+				ui.node("diff", {
+					key = "d",
+					text = patch,
+					path = entry.path,
+					mode = state.mode,
+					wrap = state.wrap,
+				}),
+			}
+		end
+
+		table.insert(
+			cards,
+			ui.node("card", {
+				key = "f" .. tostring(i),
+				icon = icon,
+				tone = tone,
+				head = head_spans,
+				meta = meta,
+				collapsible = true,
+				collapsed = folded,
+			}, card_children)
+		)
+	end
+
+	return cards
+end
+
+local function sync_active_from_scroll(state: State, top: number, view_h: number, content_h: number)
+	local max_scroll = math.max(1, content_h - view_h)
+	state.scroll_pct = math.clamp(math.floor((top / max_scroll) * 100 + 0.5), 0, 100)
+
+	if tern.now() < state.suppress_scroll_sync_until or #state.ordered_files == 0 or content_h <= 0 then
+		return
+	end
+
+	local total_weight = 0
+	local weights: { number } = {}
+	for i, entry in state.ordered_files do
+		local w = estimate_card_weight(state, entry)
+		weights[i] = w
+		total_weight += w
+	end
+	if total_weight <= 0 then
+		return
+	end
+
+	local probe_ratio = math.clamp((top + 28) / content_h, 0, 0.9999)
+	local target_weight = probe_ratio * total_weight
+	local acc = 0
+	local matched = state.ordered_files[1]
+	local matched_order = 1
+	for i, entry in state.ordered_files do
+		acc += weights[i]
+		if target_weight <= acc then
+			matched = entry
+			matched_order = i
+			break
+		end
+	end
+
+	if state.active_file == nil or state.active_file.path ~= matched.path then
+		state.active_file = matched
+		state.active_order = matched_order
+		local row_idx = find_row_for_file(state.rows, matched.path)
+		if row_idx ~= nil then
+			state.cursor = row_idx
+		end
+	end
+end
+
 local function total_stats(files: { FileEntry }): (number, number)
 	local added = 0
 	local removed = 0
@@ -674,23 +925,23 @@ local function build_help_layer(): Node
 		}, {
 			ui.node("kv", {
 				items = {
-					help_row({ "j", "k", "up", "down" }, "Move in tree, or scroll diff when diff panel focused"),
-					help_row({ "g", "G" }, "Top / bottom of active panel"),
-					help_row({ "n", "p", "N" }, "Next / previous file (skip folders)"),
-					help_row({ "h", "l", "left", "right" }, "Collapse / expand folder or jump to parent"),
-					help_row({ "tab", "H", "L" }, "Switch focus between file tree and diff panel"),
-					help_row({ "ctrl+d", "ctrl+u" }, "Scroll diff page down / up"),
-					help_row({ "J", "K" }, "Scroll diff line down / up"),
+					help_row({ "j", "k", "up", "down" }, "Jump next / prev file (tree), or scroll line (diff)"),
+					help_row({ "n", "p", "N" }, "Jump next / prev file in continuous stream"),
+					help_row({ "g", "G" }, "Jump to top / bottom of stream or tree"),
+					help_row({ "ctrl+d", "ctrl+u" }, "Scroll diff stream half page down / up"),
+					help_row({ "J", "K" }, "Scroll diff stream line down / up"),
+					help_row({ "tab", "H", "L" }, "Switch focus between file tree and diff stream"),
 					help_row({ "e" }, "Toggle file tree sidebar"),
-					help_row({ "t", "/" }, "Search and filter files"),
+					help_row({ "t", "/" }, "Filter files"),
 					help_row({ "s" }, "Toggle side-by-side / unified diff"),
 					help_row({ "S" }, "Switch staged / unstaged"),
+					help_row({ "z" }, "Fold / expand current file card"),
 					help_row({ "w" }, "Toggle line wrap"),
 					help_row({ "y" }, "Copy current file path"),
-					help_row({ "o", "enter" }, "Open file in editor (Enter toggles folder)"),
+					help_row({ "o", "enter" }, "Open current file in editor"),
 					help_row({ "r" }, "Refresh git diff"),
 					help_row({ "?", "f1" }, "Toggle this help"),
-					help_row({ "q", "escape" }, "Close help, clear search, or exit"),
+					help_row({ "q", "escape" }, "Close help, clear filter, or exit"),
 				},
 			}),
 		}),
@@ -711,10 +962,9 @@ tern.block.define("diff-viewer", {
 				then saved.side
 				else "unstaged"
 		end
-		local mode: DiffMode = if type(saved) == "table"
-				and (saved.mode == "auto" or saved.mode == "split" or saved.mode == "unified")
+		local mode: DiffMode = if type(saved) == "table" and (saved.mode == "split" or saved.mode == "unified")
 			then saved.mode
-			else "auto"
+			else "split"
 		local wrap = if type(saved) == "table" and type(saved.wrap) == "boolean" then saved.wrap else true
 		local show_tree = if type(saved) == "table" and type(saved.show_tree) == "boolean" then saved.show_tree else true
 
@@ -731,17 +981,21 @@ tern.block.define("diff-viewer", {
 			searching = false,
 			files = {},
 			rows = {},
+			ordered_files = {},
 			cursor = 0,
 			active_file = nil,
+			active_order = 0,
 			collapsed = {},
+			folded_cards = {},
 			patches = {},
+			patch_lines = {},
+			scroll_pct = 0,
+			suppress_scroll_sync_until = 0,
 			loading_files = true,
-			loading_patch = false,
 			not_a_repo = false,
 			err = nil,
 			stopped = false,
 			list_seq = 0,
-			patch_seq = 0,
 		}
 		resolve_repo_and_load(state, start_cwd)
 		return state
@@ -825,44 +1079,44 @@ tern.block.define("diff-viewer", {
 
 		local sidebar = ui.node("col", { key = "sidebar", role = "dv-sidebar" }, sidebar_children)
 
-		local body: Node
+		local stream_children: { Node }
 		if state.err ~= nil then
-			body = ui.node("empty", { key = "patch", grow = 1, tone = "error", title = "Git diff failed", text = state.err })
-		elseif state.loading_files or state.loading_patch then
-			body = ui.progress(nil, "Loading diff…")
-		elseif active == nil then
+			stream_children = {
+				ui.node("empty", {
+					key = "empty-state",
+					grow = 1,
+					tone = "error",
+					title = "Git diff failed",
+					text = state.err,
+				}),
+			}
+		elseif state.loading_files then
+			stream_children = {
+				ui.progress(nil, "Loading diff…"),
+			}
+		elseif #state.ordered_files == 0 then
 			local other_side = if state.side == "staged" then "unstaged" else "staged"
-			body = ui.node("empty", {
-				key = "patch",
-				grow = 1,
-				icon = "branch",
-				title = "No " .. state.side .. " changes",
-				text = "Press S to switch to " .. other_side .. ", or q / Esc to close.",
-			})
-		elseif active.binary then
-			body = ui.node("empty", {
-				key = "patch",
-				grow = 1,
-				icon = "file",
-				title = "Binary file",
-				text = active.path,
-			})
+			stream_children = {
+				ui.node("empty", {
+					key = "empty-state",
+					grow = 1,
+					icon = "branch",
+					title = if state.query ~= "" then "No matching files" else "No " .. state.side .. " changes",
+					text = if state.query ~= ""
+						then "Press Esc to clear filter."
+						else "Press S to switch to " .. other_side .. ", or q / Esc to close.",
+				}),
+			}
 		else
-			local patch = state.patches[patch_key(state.side, active.path)] or ""
-			body = ui.node("diff", {
-				key = "patch",
-				text = patch,
-				path = active.path,
-				mode = state.mode,
-				wrap = state.wrap,
-				actions = { line = "open-line" },
-			})
+			stream_children = build_diff_stream_cards(state)
 		end
 
 		local viewer_head_left: { Span | string } = {}
 		local viewer_head_right: { Span | string } = {}
 		if active ~= nil then
 			local _, _, badge_token = status_style(active.status)
+			table.insert(viewer_head_left, ui.span(tostring(state.active_order) .. "/" .. tostring(#state.ordered_files), "muted mono"))
+			table.insert(viewer_head_left, "  ")
 			table.insert(viewer_head_left, ui.span(active.status, badge_token))
 			table.insert(viewer_head_left, "  ")
 			if active.old_path ~= nil then
@@ -885,6 +1139,8 @@ tern.block.define("diff-viewer", {
 			if #viewer_head_right > 0 then
 				table.insert(viewer_head_right, "  ")
 			end
+			table.insert(viewer_head_right, ui.span(tostring(state.scroll_pct) .. "%", "muted mono"))
+			table.insert(viewer_head_right, "  ")
 			table.insert(viewer_head_right, ui.span(state.mode, "dim mono"))
 		else
 			table.insert(viewer_head_left, ui.span(state.repo, "muted path"))
@@ -898,8 +1154,10 @@ tern.block.define("diff-viewer", {
 			ui.node("scroll", {
 				key = "patch-scroll",
 				grow = 1,
+				gap = "sm",
+				report = true,
 				max = { h = tostring(math.max(8, cx.rows - 10)) .. "lines" },
-			}, { body }),
+			}, stream_children),
 		})
 
 		local content: Node
@@ -907,7 +1165,7 @@ tern.block.define("diff-viewer", {
 			content = ui.node("split", {
 				key = "diff-split",
 				grow = 1,
-				sizes = { 0.30, 0.70 },
+				sizes = { 0.28, 0.72 },
 				min = { "24ch", "40ch" },
 			}, { sidebar, viewer })
 		else
@@ -917,9 +1175,11 @@ tern.block.define("diff-viewer", {
 		local dock_text = if state.searching
 			then "Type to filter  Enter apply  Esc clear  ^u reset"
 			elseif state.show_help then "Press ? / F1 / Esc to close help"
-			else "j/k nav  n/p file  ^d/^u scroll  e tree  t filter  s "
+			else "j/k "
+				.. (if state.focus == "diff" then "scroll" else "file")
+				.. "  ^d/^u half-page  Tab panel  e tree  t filter  s "
 				.. state.mode
-				.. "  S side  y copy  o open  ? help  q quit"
+				.. "  S side  z fold  y copy  o open  ? help  q quit"
 
 		local dock = ui.col({
 			ui.text({ ui.span(dock_text, "muted") }),
@@ -950,7 +1210,7 @@ tern.block.define("diff-viewer", {
 			if key.ctrl then
 				if key.name == "u" then
 					state.query = ""
-					rebuild_rows(state, nil)
+					rebuild_rows(state, nil, true)
 					return true
 				elseif key.name == "c" then
 					state.searching = false
@@ -962,7 +1222,7 @@ tern.block.define("diff-viewer", {
 			if key.name == "escape" then
 				if state.query ~= "" then
 					state.query = ""
-					rebuild_rows(state, nil)
+					rebuild_rows(state, nil, true)
 				end
 				state.searching = false
 				cx:frame({ { "focus", tern.json.null } })
@@ -970,22 +1230,25 @@ tern.block.define("diff-viewer", {
 			elseif key.name == "enter" then
 				state.searching = false
 				cx:frame({ { "focus", tern.json.null } })
+				if state.active_order > 0 then
+					reveal_file_card(state, cx, state.active_order)
+				end
 				return true
 			elseif key.name == "backspace" then
 				state.query = pop_utf8_char(state.query)
-				rebuild_rows(state, nil)
+				rebuild_rows(state, nil, true)
 				return true
 			elseif key.name == "down" then
-				select_row(state, state.cursor + 1)
+				step_file(state, 1)
 				return true
 			elseif key.name == "up" then
-				select_row(state, state.cursor - 1)
+				step_file(state, -1)
 				return true
 			elseif key.text ~= nil and key.text ~= "" then
 				local cleaned = string.gsub(key.text, "[\r\n]", "")
 				if cleaned ~= "" then
 					state.query = state.query .. cleaned
-					rebuild_rows(state, nil)
+					rebuild_rows(state, nil, true)
 					return true
 				end
 			end
@@ -994,10 +1257,10 @@ tern.block.define("diff-viewer", {
 
 		if key.ctrl then
 			if key.name == "d" then
-				scroll_diff(state, cx, "page-down")
+				scroll_half_page(state, cx, "line-down")
 				return true
 			elseif key.name == "u" then
-				scroll_diff(state, cx, "page-up")
+				scroll_half_page(state, cx, "line-up")
 				return true
 			end
 			return false
@@ -1011,7 +1274,7 @@ tern.block.define("diff-viewer", {
 		elseif key.name == "escape" then
 			if state.query ~= "" then
 				state.query = ""
-				rebuild_rows(state, nil)
+				rebuild_rows(state, nil, true)
 				return true
 			end
 			state.stopped = true
@@ -1054,13 +1317,13 @@ tern.block.define("diff-viewer", {
 			if state.focus == "diff" then
 				scroll_diff(state, cx, "line-down")
 			else
-				select_row(state, state.cursor + 1)
+				step_file(state, 1)
 			end
 		elseif key.name == "up" or k == "k" then
 			if state.focus == "diff" then
 				scroll_diff(state, cx, "line-up")
 			else
-				select_row(state, state.cursor - 1)
+				step_file(state, -1)
 			end
 		elseif k == "n" or k == "]" then
 			step_file(state, 1)
@@ -1070,7 +1333,7 @@ tern.block.define("diff-viewer", {
 			scroll_diff(state, cx, "line-down")
 		elseif k == "K" then
 			scroll_diff(state, cx, "line-up")
-		elseif key.name == "page_down" then
+		elseif key.name == "page_down" or key.name == "space" or k == " " then
 			scroll_diff(state, cx, "page-down")
 		elseif key.name == "page_up" then
 			scroll_diff(state, cx, "page-up")
@@ -1078,51 +1341,20 @@ tern.block.define("diff-viewer", {
 			if state.focus == "diff" then
 				scroll_diff(state, cx, "start")
 			else
-				select_row(state, 1)
+				set_active_row(state, first_file_row_index(state.rows), true)
 			end
 		elseif key.name == "end" or k == "G" then
 			if state.focus == "diff" then
 				scroll_diff(state, cx, "end")
 			else
-				select_row(state, #state.rows)
+				set_active_row(state, last_file_row_index(state.rows), true)
 			end
-		elseif key.name == "left" or k == "h" then
-			if state.focus == "tree" then
-				local row = state.rows[state.cursor]
-				if row ~= nil then
-					if row.kind == "dir" and not row.collapsed then
-						toggle_dir(state, row.id, true)
-					else
-						jump_to_parent_dir(state, row.parent_dir)
-					end
-				end
+		elseif k == "z" then
+			if state.active_file ~= nil then
+				local p = state.active_file.path
+				state.folded_cards[p] = not is_card_folded(state, state.active_file)
 			end
-		elseif key.name == "right" or k == "l" then
-			if state.focus == "tree" then
-				local row = state.rows[state.cursor]
-				if row ~= nil and row.kind == "dir" then
-					if row.collapsed then
-						toggle_dir(state, row.id, false)
-					else
-						select_row(state, state.cursor + 1)
-					end
-				end
-			end
-		elseif key.name == "space" then
-			local row = state.rows[state.cursor]
-			if state.focus == "tree" and row ~= nil and row.kind == "dir" then
-				toggle_dir(state, row.id, nil)
-			else
-				scroll_diff(state, cx, "page-down")
-			end
-		elseif key.name == "enter" then
-			local row = state.rows[state.cursor]
-			if state.focus == "tree" and row ~= nil and row.kind == "dir" then
-				toggle_dir(state, row.id, nil)
-			else
-				open_active_file(state, cx)
-			end
-		elseif k == "o" then
+		elseif k == "o" or key.name == "enter" then
 			open_active_file(state, cx)
 		elseif k == "y" then
 			copy_active_path(state, cx)
@@ -1131,11 +1363,15 @@ tern.block.define("diff-viewer", {
 		elseif k == "S" then
 			state.side = if state.side == "staged" then "unstaged" else "staged"
 			state.collapsed = {}
+			state.folded_cards = {}
+			state.patches = {}
+			state.patch_lines = {}
 			load_files(state)
 		elseif k == "w" then
 			state.wrap = not state.wrap
 		elseif k == "r" then
 			state.patches = {}
+			state.patch_lines = {}
 			load_files(state)
 		else
 			return false
@@ -1146,6 +1382,19 @@ tern.block.define("diff-viewer", {
 	event = function(state: State, ev: UiEvent, cx: BlockCx)
 		if ev.ev == "action" and ev.act == "close-help" then
 			state.show_help = false
+		elseif ev.ev == "scroll" and ev.id == scroll_container_id(state) and type(ev.value) == "table" then
+			local top = tonumber(ev.value.top) or 0
+			local view_h = if type(ev.value.view) == "table" then tonumber(ev.value.view.h) or 0 else 0
+			local content_h = if type(ev.value.content) == "table" then tonumber(ev.value.content.h) or 0 else 0
+			sync_active_from_scroll(state, top, view_h, content_h)
+		elseif ev.ev == "toggle" and type(ev.id) == "string" then
+			local order_idx = tonumber(string.match(ev.id, "%.f(%d+)$"))
+			if order_idx ~= nil then
+				local entry = state.ordered_files[order_idx]
+				if entry ~= nil then
+					state.folded_cards[entry.path] = ev.collapsed == true
+				end
+			end
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
 			local idx = tonumber(string.match(ev.item, "%.r(%d+)$"))
 			if idx ~= nil then
@@ -1153,18 +1402,15 @@ tern.block.define("diff-viewer", {
 				local row = state.rows[idx]
 				if row ~= nil then
 					if row.kind == "dir" then
-						state.cursor = idx
 						toggle_dir(state, row.id, nil)
 					else
-						select_row(state, idx)
+						set_active_row(state, idx, true)
 						if ev.ev == "activate" then
 							open_active_file(state, cx)
 						end
 					end
 				end
 			end
-		elseif ev.ev == "action" and ev.act == "open-line" then
-			open_active_file(state, cx)
 		end
 	end,
 
