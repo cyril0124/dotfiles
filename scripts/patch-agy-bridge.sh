@@ -31,12 +31,18 @@ original_extra='dc7f2494e536875131a1923120180196d46874cc962507347a9a751dd9faa26e
 def77158121ee6dcb97c0246cd12f14fe8132ded1011576fd8b403082e622a25  extensions/index.ts'
 original="$original_esc"$'\n'"$original_extra"
 esc_only="$patched_esc"$'\n'"$original_extra"
-patched='b9b734601d86156b135b6f5a29fc3c0e8c9db5c4be1ab95be95b7e7ead3b614f  src/driver-types.ts
+warning_only='b9b734601d86156b135b6f5a29fc3c0e8c9db5c4be1ab95be95b7e7ead3b614f  src/driver-types.ts
 0b1b34cecb0f0e8877ec9c8f90c83b263e7fdbaf49d8c839d32436509ee3d162  src/acp/driver.ts
 281e49da4ee1dc5d8c080973df4f3f42183c3e740a714942625e9866a0667c6b  src/driver.ts
 f0f16ca22fd607702b6bd7ab4339cb2cdc888aa341e3cad7882eed34d51b2c94  src/compaction-preempt.ts
 0c2cade9904d5bf11ac001d21993dd6f9565af3dea39afdc1fc3ca6caac3eb49  src/provider.ts
 db148bcb00312e144c65f9685012f34dd5f77906d43a488059a56cd02ff7a369  extensions/index.ts'
+patched='b9b734601d86156b135b6f5a29fc3c0e8c9db5c4be1ab95be95b7e7ead3b614f  src/driver-types.ts
+0b1b34cecb0f0e8877ec9c8f90c83b263e7fdbaf49d8c839d32436509ee3d162  src/acp/driver.ts
+281e49da4ee1dc5d8c080973df4f3f42183c3e740a714942625e9866a0667c6b  src/driver.ts
+f0f16ca22fd607702b6bd7ab4339cb2cdc888aa341e3cad7882eed34d51b2c94  src/compaction-preempt.ts
+0c2cade9904d5bf11ac001d21993dd6f9565af3dea39afdc1fc3ca6caac3eb49  src/provider.ts
+43178754ad8326ae5571bac175435262eb8be13fe411464db5d85d79352f70ef  extensions/index.ts'
 
 # Encode context spaces so formatting the script cannot strip them from blank lines.
 esc_diff() {
@@ -438,10 +444,54 @@ diff --git a/src/provider.ts b/src/provider.ts
 BRIDGE_PATCH
 }
 
+fork_diff() {
+    sed 's/^|/ /' <<'BRIDGE_PATCH'
+diff --git a/extensions/index.ts b/extensions/index.ts
+--- a/extensions/index.ts
++++ b/extensions/index.ts
+@@ -825,7 +825,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
+|	// Reload resume: pi wipes extension module state on /new, /resume, /fork
+|	// and /reload while the agy-side task keeps running. Armed records without
+|	// a settled twin re-arm; the settled record prevents any double wake.
++	// Ignore non-conversation metadata appended between session_before_fork and
++	// session_start (e.g. MixCode cloneTab naming the branch via setSessionName).
++	const forkEntryCount = (entries: unknown[]): number =>
++		entries.filter((entry) => {
++			const type = (entry as { type?: string } | null)?.type;
++			return type !== "session_info" && type !== "label" && type !== "thinking_level_change";
++		}).length;
+|	pi.on("session_start", (event, ctx) => {
++		if (ctx.hasUI) activeUi = ctx.ui;
+|		try {
+|			const sm = ctx.sessionManager as {
+|				getSessionId?: () => string;
+@@ -836,7 +844,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
+|				const sessionFile = sm.getSessionFile?.();
+|				if (sessionFile) realm.clearForkFor(sessionFile);
+|			} else if (event.previousSessionFile) {
+-				const entryCount = sm.getBranch ? sm.getBranch().length : ctx.sessionManager.getEntries().length;
++				const entryCount = forkEntryCount(sm.getBranch ? sm.getBranch() : ctx.sessionManager.getEntries());
+|				const { record, miss } = realm.consumeFork(event.previousSessionFile, entryCount);
+|				if (record) {
+|					const sid = sm.getSessionId?.();
+@@ -960,7 +968,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
+|				realm.clearForkFor(sessionFile);
+|				return;
+|			}
+-			const entryCount = sm.getBranch ? sm.getBranch().length : ctx.sessionManager.getEntries().length;
++			const entryCount = forkEntryCount(sm.getBranch ? sm.getBranch() : ctx.sessionManager.getEntries());
+|			realm.stashFork(sessionFile, entryCount, record);
+|			fileLog.log(
+|				"session-fork-stashed",
+BRIDGE_PATCH
+}
+
 if sha256sum --check --status <<<"$original"; then
     state=original
 elif sha256sum --check --status <<<"$esc_only"; then
     state=esc-only
+elif sha256sum --check --status <<<"$warning_only"; then
+    state=warning-only
 elif sha256sum --check --status <<<"$patched"; then
     state=patched
 else
@@ -469,9 +519,12 @@ fi
 
 bridge_diff() {
     case "$state/$target" in
-        original/patched|patched/original) esc_diff; warning_diff ;;
-        esc-only/patched) warning_diff ;;
+        original/patched) esc_diff; warning_diff; fork_diff ;;
+        patched/original) fork_diff; warning_diff; esc_diff ;;
+        esc-only/patched) warning_diff; fork_diff ;;
         esc-only/original) esc_diff ;;
+        warning-only/patched) fork_diff ;;
+        warning-only/original) warning_diff; esc_diff ;;
         *) fail "Unexpected transition: $state to $target" ;;
     esac
 }
