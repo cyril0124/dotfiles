@@ -1,6 +1,7 @@
 ---
 name: tern-speak
-description: Speak text aloud or play a chime on the user's computer via Tern's browser (floating PiP ripple canvas following the active tab by default, or --headless) using Web Speech / Web Audio. Use when asked to speak, read aloud, voice-notify, or sound an alert.
+description: Read text aloud or play a chime in Tern's browser.
+disable-model-invocation: true
 ---
 
 # Tern Speak
