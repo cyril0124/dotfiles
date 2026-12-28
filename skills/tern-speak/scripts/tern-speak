@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Speak text aloud or play a chime through Tern's hidden browser block.
-# Runtime dependencies: bash (builtins only) and tern.
+# Speak text aloud or play a chime through Tern's browser block.
+# Shows a floating PiP acoustic-ripple UI by default, or runs hidden with --headless.
+# Runtime dependencies: bash and tern.
 
 WINDOW_SET=0
 WINDOW_KEY=""
@@ -18,8 +19,8 @@ die() {
 usage() {
   printf '%s\n' \
     'Usage:' \
-    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
-    '  tern-speak chime [--preset info|done|warn] [--volume N] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--how pip|beside|below] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak chime [--preset info|done|warn] [--volume N] [--how pip|beside|below] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
     '  tern-speak voices [--lang PREFIX] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]'
 }
 
@@ -67,7 +68,7 @@ json_unescape() {
   printf '%s' "${out}${rest}"
 }
 
-tern_browser() {
+tern_browser_raw() {
   local timeout=$1
   local payload=$2
   local cmd=(tern browser)
@@ -75,9 +76,14 @@ tern_browser() {
     cmd+=(--window "$WINDOW_KEY")
   fi
   cmd+=(--timeout "$timeout" "$payload")
+  "${cmd[@]}" 2>&1
+}
 
+tern_browser() {
+  local timeout=$1
+  local payload=$2
   local out status=0
-  out=$("${cmd[@]}" 2>&1) || status=$?
+  out=$(tern_browser_raw "$timeout" "$payload") || status=$?
   if [ "$status" -eq 124 ]; then
     die "tern browser timed out after ${timeout}s"
   fi
@@ -95,31 +101,44 @@ tern_browser() {
 
 cleanup() {
   if [ -n "$BLOCK_ID" ]; then
-    local cmd=(tern browser)
-    if [ "$WINDOW_SET" -eq 1 ]; then
-      cmd+=(--window "$WINDOW_KEY")
-    fi
-    cmd+=(--timeout 10 "{\"op\":\"close\",\"block\":${BLOCK_ID}}")
-    "${cmd[@]}" >/dev/null 2>&1 || true
+    tern_browser_raw 10 "{\"op\":\"close\",\"block\":${BLOCK_ID}}" >/dev/null 2>&1 || true
     BLOCK_ID=""
   fi
 }
 
-open_hidden_block() {
+open_block() {
+  local ui_mode=$1
+  local how=${2:-pip}
+
   command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
 
   local owner="${OWNER_ARG:-${TERN_PANE:-}}"
   [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
   is_int "$owner" || die "invalid owner block ID: $owner"
 
+  local open_payload
+  if [ "$ui_mode" -eq 0 ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
+  elif [ "$how" = "pip" ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
+  else
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"how\":\"${how}\"}"
+  fi
+
   local out
-  out=$(tern_browser 15 "{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}")
+  out=$(tern_browser 15 "$open_payload")
   if [[ "$out" =~ \"block\":([0-9]+) ]]; then
     BLOCK_ID="${BASH_REMATCH[1]}"
   else
     die "unexpected open response: $out"
   fi
   trap cleanup EXIT
+}
+
+release_block() {
+  if [ -n "$BLOCK_ID" ]; then
+    tern_browser_raw 8 "{\"op\":\"release\",\"block\":${BLOCK_ID}}" >/dev/null 2>&1 || true
+  fi
 }
 
 eval_block_string() {
@@ -154,24 +173,104 @@ eval_block_string() {
   esac
 }
 
+wait_ui_completion() {
+  local timeout=$1
+  local deadline=$(( SECONDS + timeout ))
+  local blocks_out rest entry
+
+  # Release the PiP block so the user can click Stop/Mute or press Esc/M unobstructed.
+  release_block
+
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    blocks_out=$(tern_browser_raw 5 '{"op":"blocks"}' 2>/dev/null) || blocks_out=""
+    if [ -n "$blocks_out" ] && [[ "$blocks_out" == *'"blocks":'* ]]; then
+      if [[ "$blocks_out" != *"\"block\":${BLOCK_ID},"* ]] && [[ "$blocks_out" != *"\"block\":${BLOCK_ID}}"* ]]; then
+        BLOCK_ID=""
+        if [ "$JSON_OUT" -eq 1 ]; then
+          printf '%s\n' '{"ok":true,"stopped":true,"reason":"window_closed"}'
+        else
+          printf '%s\n' 'STOPPED reason=window_closed'
+        fi
+        return 0
+      fi
+      rest=${blocks_out#*\"block\":${BLOCK_ID}}
+      entry=${rest%%\}*}
+      if [[ "$entry" == *'"title":"已完成 · Tern Speak"'* ]] || \
+         [[ "$entry" == *'"title":"已停止 · Tern Speak"'* ]] || \
+         [[ "$entry" == *'"title":"错误 · Tern Speak"'* ]]; then
+        local collect_js='() => {
+          const r = window.__ternSpeak && window.__ternSpeak.result;
+          if (!r) return "ERR\nmissing playback result";
+          return r;
+        }'
+        eval_block_string 8 "$collect_js"
+        return 0
+      fi
+    fi
+    sleep 0.25
+  done
+
+  local cancel_js='() => {
+    try { if (window.__ternSpeak && window.__ternSpeak.stop) window.__ternSpeak.stop(); } catch (_) {}
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (_) {}
+    return "OK\ncancelled";
+  }'
+  eval_block_string 5 "$cancel_js" >/dev/null 2>&1 || true
+  die "playback timed out after ${timeout}s"
+}
+
 CHIME_HELPER_JS='
 const CHIME_PRESETS = {
   info: [[523.25, 0.00, 0.36], [659.25, 0.13, 0.36], [783.99, 0.26, 0.36], [1046.50, 0.39, 0.42]],
   done: [[587.33, 0.00, 0.28], [880.00, 0.14, 0.42]],
   warn: [[440.00, 0.00, 0.20], [349.23, 0.22, 0.20], [440.00, 0.44, 0.26]],
 };
-async function playChime(preset, volume) {
+async function playChime(preset, volume, hooks) {
   const notes = CHIME_PRESETS[preset];
   if (!notes) throw new Error("unknown chime preset: " + preset);
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw new Error("AudioContext unavailable");
   const ctx = new AC();
+  const noteTimers = [];
+  let doneTimer = null;
+  let resolveWait = null;
+  let stopped = false;
+
+  const master = ctx.createGain();
+  master.gain.value = (hooks && hooks.isMuted && hooks.isMuted()) ? 0.0001 : 1.0;
+  master.connect(ctx.destination);
+
+  const ctl = {
+    setMuted(muted) {
+      if (ctx.state === "closed") return;
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), now);
+      master.gain.linearRampToValueAtTime(muted ? 0.0001 : 1.0, now + 0.04);
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      for (const id of noteTimers) clearTimeout(id);
+      if (doneTimer) clearTimeout(doneTimer);
+      if (ctx.state !== "closed") {
+        const now = ctx.currentTime;
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), now);
+        master.gain.linearRampToValueAtTime(0.0001, now + 0.03);
+      }
+      if (resolveWait) resolveWait();
+    },
+  };
+  if (hooks && hooks.onControl) hooks.onControl(ctl);
+
   try {
     await ctx.resume();
     if (ctx.state !== "running") throw new Error("AudioContext state is " + ctx.state);
     const base = ctx.currentTime + 0.04;
     let maxEnd = 0;
-    for (const [freq, offset, dur] of notes) {
+    for (let idx = 0; idx < notes.length; idx++) {
+      const [freq, offset, dur] = notes[idx];
       const start = base + offset;
       const end = start + dur;
       if (offset + dur > maxEnd) maxEnd = offset + dur;
@@ -183,14 +282,27 @@ async function playChime(preset, volume) {
       gain.gain.exponentialRampToValueAtTime(volume, start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, end);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(master);
       osc.start(start);
       osc.stop(end + 0.02);
+      if (hooks && hooks.onNote) {
+        const delayMs = Math.max(0, Math.round((offset + 0.04) * 1000));
+        noteTimers.push(setTimeout(() => {
+          if (!stopped) hooks.onNote(freq, dur, idx, notes.length);
+        }, delayMs));
+      }
     }
-    await new Promise(r => setTimeout(r, Math.ceil((maxEnd + 0.12) * 1000)));
-    return { ok: true, preset, state: ctx.state, duration_s: Number(ctx.currentTime.toFixed(3)), sample_rate: ctx.sampleRate };
+    await new Promise(r => {
+      resolveWait = r;
+      if (stopped) return r();
+      doneTimer = setTimeout(r, Math.ceil((maxEnd + 0.14) * 1000));
+    });
+    return { ok: true, preset, stopped, state: ctx.state, duration_s: Number(ctx.currentTime.toFixed(3)), sample_rate: ctx.sampleRate };
   } finally {
-    await ctx.close();
+    for (const id of noteTimers) clearTimeout(id);
+    if (doneTimer) clearTimeout(doneTimer);
+    if (hooks && hooks.onControl) hooks.onControl(null);
+    await ctx.close().catch(() => {});
   }
 }
 '
@@ -208,12 +320,244 @@ function loadVoices(synth) {
 }
 '
 
+SPEAK_UI_JS='
+function mountSpeakUI(init) {
+  document.title = (init.titlePrefix || "Tern Speak") + " · Tern Speak";
+  document.head.innerHTML = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #141413;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%; height: 100%;
+    }
+  </style>`;
+
+  document.body.innerHTML = `<canvas id="ripple" aria-label="Tern Speak"></canvas>`;
+
+  const canvas = document.getElementById("ripple");
+  const ctx2d = canvas.getContext("2d");
+  const reducedMotion = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  const st = {
+    muted: false,
+    ended: false,
+    energy: 0.95,
+    pulseCount: 0,
+    ripples: [],
+  };
+
+  function spawnRipple(kind, strength, ageOffsetMs) {
+    if (st.ended) return;
+    const now = performance.now() - (ageOffsetMs || 0);
+    const s = Math.max(0.55, Math.min(1.35, strength || 0.95));
+    const isSignal = kind === "accent" || kind === "chime" || kind === "boundary";
+    st.ripples.push({
+      born: now,
+      life: kind === "chime" ? 2150 : (kind === "accent" ? 1950 : 1750),
+      isSignal,
+      strength: s,
+      wobbleFreq: isSignal ? 5 : 4,
+      wobblePhase: Math.random() * Math.PI * 2,
+      lineW: isSignal ? 4.4 : 3.2,
+    });
+    if (st.ripples.length > 26) st.ripples.shift();
+    if (!st.muted) {
+      st.energy = Math.min(1.35, Math.max(st.energy, 0.72 + s * 0.45));
+    }
+  }
+
+  function traceRing(cx, cy, r, wobbleAmp, freq, phase) {
+    if (wobbleAmp <= 0.1) {
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, r, 0, Math.PI * 2);
+      return;
+    }
+    const steps = 96;
+    ctx2d.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const dr = Math.sin(a * freq + phase) * wobbleAmp;
+      const x = cx + Math.cos(a) * (r + dr);
+      const y = cy + Math.sin(a) * (r + dr);
+      if (i === 0) ctx2d.moveTo(x, y);
+      else ctx2d.lineTo(x, y);
+    }
+    ctx2d.closePath();
+  }
+
+  function drawFrame(now) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || 440;
+    const h = canvas.clientHeight || 280;
+    const cw = Math.round(w * dpr);
+    const ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx2d.clearRect(0, 0, w, h);
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const minSide = Math.min(w, h);
+    const maxR = Math.max(minSide * 0.52, Math.hypot(cx, cy) * 0.92);
+    const coreR = Math.max(11, Math.min(24, minSide * 0.085));
+    const scaleW = Math.max(0.95, Math.min(1.45, minSide / 260));
+
+    const targetEnergy = (st.muted || st.ended) ? 0.10 : 0.62;
+    st.energy += (targetEnergy - st.energy) * 0.08;
+
+    // Warm ambient radial field behind the acoustic core
+    const glowR = Math.max(coreR * 5.2, minSide * 0.42);
+    const glowAlpha = (st.muted || st.ended) ? 0.06 : Math.min(0.34, 0.16 + st.energy * 0.14);
+    const amb = ctx2d.createRadialGradient(cx, cy, coreR * 0.4, cx, cy, glowR);
+    amb.addColorStop(0, "rgba(242, 125, 66, " + glowAlpha.toFixed(3) + ")");
+    amb.addColorStop(0.45, "rgba(232, 111, 58, " + (glowAlpha * 0.38).toFixed(3) + ")");
+    amb.addColorStop(1, "rgba(20, 20, 19, 0)");
+    ctx2d.fillStyle = amb;
+    ctx2d.fillRect(0, 0, w, h);
+
+    if (reducedMotion) {
+      const radii = [0.24, 0.44, 0.66, 0.88];
+      radii.forEach((f, idx) => {
+        const baseA = (st.muted || st.ended) ? (0.22 - idx * 0.04) : (0.82 - idx * 0.17);
+        const isSig = idx % 2 === 0 && !st.muted && !st.ended;
+        traceRing(cx, cy, minSide * 0.48 * f, 0, 0, 0);
+        ctx2d.strokeStyle = isSig
+          ? "rgba(242, 125, 66, " + Math.max(0.08, baseA).toFixed(3) + ")"
+          : "rgba(245, 241, 230, " + Math.max(0.08, baseA * 0.78).toFixed(3) + ")";
+        ctx2d.lineWidth = Math.max(1.8, (3.8 - idx * 0.6) * scaleW);
+        ctx2d.stroke();
+      });
+    } else {
+      for (let i = st.ripples.length - 1; i >= 0; i--) {
+        const rp = st.ripples[i];
+        const p = (now - rp.born) / rp.life;
+        if (p < 0) continue;
+        if (p >= 1) {
+          st.ripples.splice(i, 1);
+          continue;
+        }
+        const eased = 1 - Math.pow(1 - p, 2.05);
+        const radius = coreR * 1.15 + (maxR - coreR * 1.15) * eased;
+        const attack = Math.min(1, p / 0.06);
+        const decay = Math.pow(1 - p, 1.15);
+        const fade = attack * decay * (st.muted ? 0.25 : 1.0);
+        const peak = rp.isSignal ? 0.96 : 0.76;
+        const alpha = Math.max(0, Math.min(0.96, fade * peak * rp.strength));
+        const wobble = st.muted ? 0 : Math.sin(p * Math.PI) * 3.4 * rp.strength;
+        const lw = Math.max(1.8, rp.lineW * scaleW * (1 - p * 0.42));
+
+        // Soft trailing wave band behind each expanding front
+        const bandInner = Math.max(coreR * 0.8, radius - Math.max(14, minSide * 0.095));
+        const bandGrad = ctx2d.createRadialGradient(cx, cy, bandInner, cx, cy, radius + lw);
+        bandGrad.addColorStop(0, "rgba(20, 20, 19, 0)");
+        if (rp.isSignal) {
+          bandGrad.addColorStop(0.76, "rgba(242, 125, 66, " + (alpha * 0.17).toFixed(3) + ")");
+          bandGrad.addColorStop(1, "rgba(255, 164, 108, " + (alpha * 0.04).toFixed(3) + ")");
+        } else {
+          bandGrad.addColorStop(0.76, "rgba(245, 241, 230, " + (alpha * 0.11).toFixed(3) + ")");
+          bandGrad.addColorStop(1, "rgba(245, 241, 230, 0)");
+        }
+        ctx2d.fillStyle = bandGrad;
+        ctx2d.beginPath();
+        ctx2d.arc(cx, cy, radius + lw, 0, Math.PI * 2);
+        ctx2d.fill();
+
+        // Wide luminous bloom stroke
+        traceRing(cx, cy, radius, wobble, rp.wobbleFreq, rp.wobblePhase + p * 2.6);
+        ctx2d.strokeStyle = rp.isSignal
+          ? "rgba(242, 125, 66, " + (alpha * 0.34).toFixed(3) + ")"
+          : "rgba(245, 241, 230, " + (alpha * 0.22).toFixed(3) + ")";
+        ctx2d.lineWidth = lw * 3.1;
+        ctx2d.stroke();
+
+        // Crisp bright leading wavefront
+        ctx2d.strokeStyle = rp.isSignal
+          ? "rgba(255, 146, 86, " + alpha.toFixed(3) + ")"
+          : "rgba(245, 241, 230, " + (alpha * 0.88).toFixed(3) + ")";
+        ctx2d.lineWidth = lw;
+        ctx2d.stroke();
+      }
+    }
+
+    const breath = reducedMotion ? 0 : Math.sin(now * 0.0065) * (st.muted || st.ended ? 0.5 : 2.6 * st.energy);
+    ctx2d.strokeStyle = (st.muted || st.ended)
+      ? "rgba(152, 150, 142, 0.38)"
+      : "rgba(255, 152, 92, 0.78)";
+    ctx2d.lineWidth = Math.max(2, 2.4 * scaleW);
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, coreR * 1.52 + breath, 0, Math.PI * 2);
+    ctx2d.stroke();
+
+    ctx2d.fillStyle = (st.muted || st.ended) ? "#5E5D57" : "#F27D42";
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, Math.max(8, coreR * (0.90 + st.energy * 0.16)), 0, Math.PI * 2);
+    ctx2d.fill();
+
+    ctx2d.fillStyle = (st.muted || st.ended) ? "#98968E" : "#FFF6EB";
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, Math.max(3.5, coreR * 0.36), 0, Math.PI * 2);
+    ctx2d.fill();
+
+    if (!st.ended || st.ripples.length > 0) {
+      requestAnimationFrame(drawFrame);
+    }
+  }
+
+  window.addEventListener("keydown", e => {
+    if (st.ended) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (init.onStop) init.onStop();
+    } else if ((e.key === "m" || e.key === "M") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (init.onToggleMute) init.onToggleMute();
+    }
+  });
+
+  spawnRipple("voice", 0.92, 740);
+  spawnRipple("accent", 1.05, 340);
+  spawnRipple("accent", 1.15, 0);
+  requestAnimationFrame(drawFrame);
+
+  return {
+    setPhase(phase) {
+      if (phase === "done" || phase === "stopped" || phase === "error") {
+        st.ended = true;
+      }
+    },
+    setMuted(muted) {
+      st.muted = Boolean(muted);
+      if (!st.muted && !st.ended) spawnRipple("accent", 1.05);
+    },
+    setChunk() {
+      spawnRipple("accent", 1.15);
+      setTimeout(() => spawnRipple("voice", 0.92), 110);
+    },
+    pulse(kind, strength) {
+      st.pulseCount++;
+      const resolvedKind = (kind === "voice" && st.pulseCount % 2 === 1) ? "accent" : (kind || "voice");
+      spawnRipple(resolvedKind, strength);
+    },
+  };
+}
+'
+
 cmd_chime() {
-  local preset="info" volume="0.35" timeout="15"
+  local preset="info" volume="0.35" timeout="15" ui_mode=1 how="pip"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --preset) [ "$#" -ge 2 ] || die "--preset requires a value"; preset=$2; shift 2 ;;
       --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
+      --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --headless) ui_mode=0; shift ;;
       --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
       --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
@@ -224,25 +568,103 @@ cmd_chime() {
   done
 
   case "$preset" in info|done|warn) ;; *) die "invalid --preset: $preset" ;; esac
+  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
   is_number "$volume" || die "invalid --volume: $volume"
   is_int "$timeout" || die "invalid --timeout: $timeout"
+
+  local ui_helper=""
+  if [ "$ui_mode" -eq 1 ]; then
+    ui_helper=$SPEAK_UI_JS
+  fi
 
   local js_fn
   js_fn="async () => {
 ${CHIME_HELPER_JS}
+${ui_helper}
   const volume = ${volume};
+  const preset = \"${preset}\";
+  const uiMode = Boolean(${ui_mode});
+  const jsonOut = Boolean(${JSON_OUT});
   if (!(volume > 0 && volume <= 1)) return 'ERR\\n--volume must be in (0, 1]';
-  try {
-    const res = await playChime(\"${preset}\", volume);
-    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(res);
-    return 'OK\\nCHIME preset=' + res.preset + ' duration=' + res.duration_s + 's sample_rate=' + res.sample_rate;
-  } catch (e) {
-    return 'ERR\\n' + (e && e.message ? e.message : String(e));
+
+  if (!uiMode) {
+    try {
+      const res = await playChime(preset, volume, null);
+      if (jsonOut) return 'OK\\n' + JSON.stringify(res);
+      return 'OK\\nCHIME preset=' + res.preset + ' duration=' + res.duration_s + 's sample_rate=' + res.sample_rate;
+    } catch (e) {
+      return 'ERR\\n' + (e && e.message ? e.message : String(e));
+    }
   }
+
+  let muted = false;
+  let stopped = false;
+  let activeCtl = null;
+  const ui = mountSpeakUI({
+    titlePrefix: '提示音',
+    onStop() {
+      stopped = true;
+      if (activeCtl) activeCtl.stop();
+    },
+    onToggleMute() {
+      muted = !muted;
+      ui.setMuted(muted);
+      if (activeCtl) activeCtl.setMuted(muted);
+    },
+  });
+
+  window.__ternSpeak = {
+    done: false,
+    result: null,
+    stop() {
+      stopped = true;
+      if (activeCtl) activeCtl.stop();
+    },
+  };
+
+  (async () => {
+    try {
+      const res = await playChime(preset, volume, {
+        isMuted: () => muted,
+        onControl: ctl => { activeCtl = ctl; },
+        onNote: (freq, dur, idx) => {
+          ui.setChunk(idx);
+          ui.pulse('chime', Math.min(1.15, 0.72 + (freq / 1200) * 0.4));
+        },
+      });
+      if (stopped || res.stopped) {
+        ui.setPhase('stopped');
+        window.__ternSpeak.result = jsonOut
+          ? 'OK\\n' + JSON.stringify({ ok: true, stopped: true, preset })
+          : 'OK\\nSTOPPED preset=' + preset;
+        window.__ternSpeak.done = true;
+        document.title = '已停止 · Tern Speak';
+        return;
+      }
+      ui.setPhase('done');
+      window.__ternSpeak.result = jsonOut
+        ? 'OK\\n' + JSON.stringify(res)
+        : 'OK\\nCHIME preset=' + res.preset + ' duration=' + res.duration_s + 's sample_rate=' + res.sample_rate;
+      window.__ternSpeak.done = true;
+      document.title = '已完成 · Tern Speak';
+    } catch (e) {
+      ui.setPhase('error');
+      window.__ternSpeak.result = 'ERR\\n' + (e && e.message ? e.message : String(e));
+      window.__ternSpeak.done = true;
+      document.title = '错误 · Tern Speak';
+    }
+  })();
+
+  return 'OK\\nSTARTED';
 }"
 
-  open_hidden_block
-  eval_block_string "$timeout" "$js_fn"
+  open_block "$ui_mode" "$how"
+  if [ "$ui_mode" -eq 1 ]; then
+    eval_block_string 15 "$js_fn" >/dev/null
+    wait_ui_completion "$timeout"
+  else
+    eval_block_string "$timeout" "$js_fn"
+  fi
 }
 
 cmd_voices() {
@@ -284,13 +706,13 @@ ${VOICES_HELPER_JS}
   return 'OK\\n' + list.map(v => v.name + '\\t' + v.lang).join('\\n');
 }"
 
-  open_hidden_block
+  open_block 0 pip
   eval_block_string "$timeout" "$js_fn"
 }
 
 cmd_say() {
   local text="" has_text=0 lang="" voice="" rate="1.05" pitch="1.0" volume="1.0"
-  local chime="" timeout=""
+  local chime="" timeout="" ui_mode=1 how="pip"
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -299,6 +721,8 @@ cmd_say() {
       --rate) [ "$#" -ge 2 ] || die "--rate requires a value"; rate=$2; shift 2 ;;
       --pitch) [ "$#" -ge 2 ] || die "--pitch requires a value"; pitch=$2; shift 2 ;;
       --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
+      --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --headless) ui_mode=0; shift ;;
       --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
       --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
@@ -343,6 +767,7 @@ cmd_say() {
   fi
   [ -n "$text" ] || die "text to speak is empty"
 
+  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
   is_number "$rate" || die "invalid --rate: $rate"
   is_number "$pitch" || die "invalid --pitch: $pitch"
   is_number "$volume" || die "invalid --volume: $volume"
@@ -365,10 +790,16 @@ cmd_say() {
   voice_js=$(json_escape "$voice")
   chime_js=$(json_escape "$chime")
 
+  local ui_helper=""
+  if [ "$ui_mode" -eq 1 ]; then
+    ui_helper=$SPEAK_UI_JS
+  fi
+
   local js_fn
   js_fn="async () => {
 ${CHIME_HELPER_JS}
 ${VOICES_HELPER_JS}
+${ui_helper}
   const cfg = {
     text: \"${text_js}\",
     lang: \"${lang_js}\",
@@ -378,7 +809,8 @@ ${VOICES_HELPER_JS}
     volume: ${volume},
     chime: \"${chime_js}\",
     timeoutMs: ${js_timeout_ms},
-    jsonOut: ${JSON_OUT},
+    jsonOut: Boolean(${JSON_OUT}),
+    uiMode: Boolean(${ui_mode}),
   };
   if (!(cfg.rate >= 0.1 && cfg.rate <= 10)) return 'ERR\\n--rate must be between 0.1 and 10.0';
   if (!(cfg.pitch >= 0 && cfg.pitch <= 2)) return 'ERR\\n--pitch must be between 0.0 and 2.0';
@@ -428,11 +860,6 @@ ${VOICES_HELPER_JS}
   const autoLang = /[\\u3400-\\u4dbf\\u4e00-\\u9fff]/.test(cleaned) ? 'zh-TW' : 'en-US';
   const requestedLang = cfg.lang || autoLang;
 
-  if (cfg.chime) {
-    try { await playChime(cfg.chime, 0.32); }
-    catch (e) { return 'ERR\\nchime failed: ' + (e && e.message ? e.message : String(e)); }
-  }
-
   const synth = window.speechSynthesis;
   if (!synth) return 'ERR\\nspeechSynthesis unavailable';
   const voices = await loadVoices(synth);
@@ -476,42 +903,214 @@ ${VOICES_HELPER_JS}
   const selected = pickVoice();
   if (cfg.voice && !selected) return 'ERR\\nvoice not found: ' + cfg.voice;
 
-  const t0 = Date.now();
-  const deadline = t0 + cfg.timeoutMs;
-  synth.cancel();
+  const voiceName = selected ? selected.name : 'System';
+  const voiceLang = selected ? (selected.lang || '').replace('_', '-') : requestedLang;
+  const voiceLabel = selected ? selected.name + ' (' + selected.lang + ')' : 'default';
 
-  for (let i = 0; i < chunks.length; i++) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      synth.cancel();
-      return 'ERR\\nspeech timed out at chunk ' + (i + 1) + '/' + chunks.length;
-    }
-    const res = await new Promise(resolve => {
-      const u = new SpeechSynthesisUtterance(chunks[i]);
-      u.lang = selected ? selected.lang : requestedLang;
-      if (selected) u.voice = selected;
-      u.rate = cfg.rate;
-      u.pitch = cfg.pitch;
-      u.volume = cfg.volume;
-      let settled = false;
-      const finish = payload => { if (!settled) { settled = true; clearTimeout(timer); resolve(payload); } };
-      const timer = setTimeout(() => { synth.cancel(); finish({ ok: false, error: 'utterance timeout' }); }, remaining);
-      u.onend = () => finish({ ok: true });
-      u.onerror = e => finish({ ok: false, error: e.error || 'speech error' });
-      synth.speak(u);
-    });
-    if (!res.ok) return 'ERR\\nspeech failed at chunk ' + (i + 1) + '/' + chunks.length + ': ' + res.error;
+  let stopped = false;
+  let muted = false;
+  let activeChimeCtl = null;
+  let activeSpeechAction = null;
+  let ui = null;
+
+  function triggerStop() {
+    if (stopped) return;
+    stopped = true;
+    if (activeChimeCtl) activeChimeCtl.stop();
+    try { synth.cancel(); } catch (_) {}
+    if (activeSpeechAction) activeSpeechAction('stop');
   }
 
-  const elapsedMs = Date.now() - t0;
-  const voiceLabel = selected ? selected.name + ' (' + selected.lang + ')' : 'default';
-  const result = { ok: true, voice: voiceLabel, lang: selected ? selected.lang : requestedLang, chunks: chunks.length, elapsed_ms: elapsedMs };
-  if (cfg.jsonOut) return 'OK\\n' + JSON.stringify(result);
-  return 'OK\\nSPOKEN voice=' + voiceLabel + ' chunks=' + chunks.length + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's';
+  function triggerMuteToggle() {
+    if (stopped) return;
+    muted = !muted;
+    if (ui) ui.setMuted(muted);
+    if (activeChimeCtl) activeChimeCtl.setMuted(muted);
+    if (activeSpeechAction) activeSpeechAction('revoice');
+  }
+
+  if (cfg.uiMode) {
+    ui = mountSpeakUI({
+      titlePrefix: voiceName,
+      onStop: triggerStop,
+      onToggleMute: triggerMuteToggle,
+    });
+  }
+
+  async function runPlayback() {
+    const t0 = Date.now();
+    const deadline = t0 + cfg.timeoutMs;
+
+    if (cfg.chime) {
+      try {
+        const ch = await playChime(cfg.chime, 0.32, {
+          isMuted: () => muted,
+          onControl: ctl => { activeChimeCtl = ctl; },
+          onNote: freq => {
+            if (ui) ui.pulse('chime', Math.min(1.15, 0.72 + (freq / 1200) * 0.4));
+          },
+        });
+        if (stopped || ch.stopped) {
+          const elapsedMs = Date.now() - t0;
+          if (ui) ui.setPhase('stopped');
+          const result = { ok: true, stopped: true, voice: voiceLabel, lang: voiceLang, chunks: chunks.length, elapsed_ms: elapsedMs };
+          return cfg.jsonOut ? ('OK\\n' + JSON.stringify(result)) : ('OK\\nSTOPPED voice=' + voiceLabel + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's');
+        }
+      } catch (e) {
+        if (ui) ui.setPhase('error');
+        return 'ERR\\nchime failed: ' + (e && e.message ? e.message : String(e));
+      }
+    }
+
+    if (ui) ui.setPhase('speaking');
+    synth.cancel();
+
+    const cadenceMs = Math.round(260 / Math.max(0.6, Math.min(2.2, cfg.rate)));
+
+    for (let i = 0; i < chunks.length && !stopped; i++) {
+      if (ui) ui.setChunk(i, chunks[i]);
+      let offset = 0;
+
+      while (!stopped) {
+        const slice = chunks[i].slice(offset).trim();
+        if (!slice) break;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          synth.cancel();
+          if (ui) ui.setPhase('error');
+          return 'ERR\\nspeech timed out at chunk ' + (i + 1) + '/' + chunks.length;
+        }
+
+        let lastBoundaryAt = 0;
+        let lastCharOffset = offset;
+        let cadenceTimer = null;
+
+        const res = await new Promise(resolve => {
+          let settled = false;
+          const finish = payload => {
+            if (settled) return;
+            settled = true;
+            activeSpeechAction = null;
+            clearTimeout(timer);
+            if (cadenceTimer) clearInterval(cadenceTimer);
+            resolve(payload);
+          };
+
+          activeSpeechAction = action => {
+            if (action === 'revoice') {
+              finish({ action: 'revoice', nextOffset: lastCharOffset });
+              try { synth.cancel(); } catch (_) {}
+            } else if (action === 'stop') {
+              finish({ action: 'stop' });
+            }
+          };
+
+          const u = new SpeechSynthesisUtterance(slice);
+          u.lang = selected ? selected.lang : requestedLang;
+          if (selected) u.voice = selected;
+          u.rate = cfg.rate;
+          u.pitch = cfg.pitch;
+          u.volume = muted ? 0 : cfg.volume;
+
+          const timer = setTimeout(() => {
+            synth.cancel();
+            finish({ action: 'error', error: 'utterance timeout' });
+          }, remaining);
+
+          u.onstart = () => {
+            if (ui && !muted) ui.pulse('accent', 1.15);
+            if (ui) {
+              cadenceTimer = setInterval(() => {
+                if (!muted && !stopped && Date.now() - lastBoundaryAt > 180) {
+                  ui.pulse('voice', 0.88 + Math.random() * 0.25);
+                }
+              }, cadenceMs);
+            }
+          };
+
+          u.onboundary = e => {
+            if (typeof e.charIndex === 'number' && e.charIndex > 0) {
+              lastCharOffset = Math.min(chunks[i].length, offset + e.charIndex);
+            }
+            const now = Date.now();
+            if (ui && !muted && now - lastBoundaryAt >= 130) {
+              lastBoundaryAt = now;
+              ui.pulse('boundary', 1.02 + Math.random() * 0.22);
+            }
+          };
+
+          u.onend = () => finish({ action: 'done' });
+          u.onerror = e => {
+            if (stopped) return finish({ action: 'stop' });
+            finish({ action: 'error', error: e.error || 'speech error' });
+          };
+          synth.speak(u);
+        });
+
+        if (res.action === 'revoice') {
+          offset = res.nextOffset || offset;
+          continue;
+        }
+        if (res.action === 'stop') break;
+        if (res.action === 'error') {
+          if (ui) ui.setPhase('error');
+          return 'ERR\\nspeech failed at chunk ' + (i + 1) + '/' + chunks.length + ': ' + res.error;
+        }
+        break;
+      }
+    }
+
+    const elapsedMs = Date.now() - t0;
+    if (stopped) {
+      if (ui) ui.setPhase('stopped');
+      const result = { ok: true, stopped: true, voice: voiceLabel, lang: voiceLang, chunks: chunks.length, elapsed_ms: elapsedMs };
+      if (cfg.jsonOut) return 'OK\\n' + JSON.stringify(result);
+      return 'OK\\nSTOPPED voice=' + voiceLabel + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's';
+    }
+
+    if (ui) ui.setPhase('done');
+    const result = { ok: true, voice: voiceLabel, lang: voiceLang, chunks: chunks.length, elapsed_ms: elapsedMs };
+    if (cfg.jsonOut) return 'OK\\n' + JSON.stringify(result);
+    return 'OK\\nSPOKEN voice=' + voiceLabel + ' chunks=' + chunks.length + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's';
+  }
+
+  if (!cfg.uiMode) {
+    return await runPlayback();
+  }
+
+  window.__ternSpeak = {
+    done: false,
+    result: null,
+    stop: triggerStop,
+  };
+
+  runPlayback().then(payload => {
+    window.__ternSpeak.result = payload;
+    window.__ternSpeak.done = true;
+    if (payload.startsWith('ERR\\n')) {
+      document.title = '错误 · Tern Speak';
+    } else if (stopped) {
+      document.title = '已停止 · Tern Speak';
+    } else {
+      document.title = '已完成 · Tern Speak';
+    }
+  }).catch(e => {
+    if (ui) ui.setPhase('error');
+    window.__ternSpeak.result = 'ERR\\n' + (e && e.message ? e.message : String(e));
+    window.__ternSpeak.done = true;
+    document.title = '错误 · Tern Speak';
+  });
+
+  return 'OK\\nSTARTED';
 }"
 
-  open_hidden_block
-  eval_block_string "$timeout" "$js_fn"
+  open_block "$ui_mode" "$how"
+  if [ "$ui_mode" -eq 1 ]; then
+    eval_block_string 15 "$js_fn" >/dev/null
+    wait_ui_completion "$timeout"
+  else
+    eval_block_string "$timeout" "$js_fn"
+  fi
 }
 
 main() {
