@@ -179,8 +179,8 @@ follow_active_tab() {
   IFS='|' read -r tab_key zoomed target corner <<< "$info"
   [ -n "$target" ] || return 0
 
-  # Move the PiP when switching tabs, or switching panes inside a zoomed tab.
-  if [ "$target" != "$CURRENT_OWNER" ] && { [ "$tab_key" != "$CURRENT_TAB" ] || [ "$zoomed" -eq 1 ]; }; then
+  [ "$zoomed" -eq 0 ] || return 0
+  if [ "$target" != "$CURRENT_OWNER" ] && [ "$tab_key" != "$CURRENT_TAB" ]; then
     local cmd=(tern pip "$BLOCK_ID" --over "$target")
     if [ -n "$corner" ]; then
       cmd+=(--corner "$corner")

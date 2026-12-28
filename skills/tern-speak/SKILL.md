@@ -28,6 +28,7 @@ Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a
 ## Defaults and limits
 
 - Opens a floating PiP ripple window (`--how pip`) on the currently shown tab and follows tab switches during playback, closing on exit (`Esc` stops, `M` toggles mute); pass `--no-follow` to stay on the invoking tab, `--how park` to open in parked panes, or `--headless` for hidden playback without UI. `voices` always runs headless.
+- PiP opens over the focused pane even when zoomed. It skips moves into zoomed tabs to preserve zoom and resumes following on unzoomed tabs.
 - Language auto-detects `zh-TW` when text contains CJK characters and `en-US` otherwise; override with `--lang`.
 - Voice auto-selection prefers natural system voices (default `Meijia` for Chinese; `Tingting` for `zh-CN`, `Sinji` for `zh-HK`, `Samantha` for `en-US`) over novelty voices.
 - Long text is split on sentence boundaries and spoken sequentially inside one browser block to avoid WebKit utterance stalls.
