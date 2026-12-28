@@ -74,6 +74,17 @@ alias vi='nvim'
 alias vim='nvim'
 alias vimdiff='nvim -d'
 
+# Tern's shell integration exports GIT_PAGER=cat for direct git subcommands
+# whenever TERN_LENSES=1, ignoring lenses_disabled.
+git() {
+    if [ "${TERN_LENSES:-}" = "1" ] && [ "${GIT_PAGER:-}" = "cat" ]; then
+        (unset GIT_PAGER && command git "$@")
+        return
+    fi
+
+    command git "$@"
+}
+
 fzf() {
     if [ -t 0 ]; then
         command fzf --preview 'bat --color=always {}' "$@"
