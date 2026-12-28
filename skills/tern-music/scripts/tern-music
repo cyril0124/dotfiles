@@ -27,7 +27,7 @@ die() {
 usage() {
   printf '%s\n' \
     'Usage:' \
-    '  tern-music play <FILE|-> [--title NAME] [--meta TEXT] [--sections CSV] [--minutes N] [--volume V] [--how pip|beside|below] [--headless] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-music play <FILE|-> [--title NAME] [--meta TEXT] [--sections CSV] [--minutes N] [--volume V] [--how pip|park|beside|below] [--no-follow] [--headless] [--owner BLOCK] [--window KEY] [--json]' \
     '  tern-music pause [--window KEY] [--json]' \
     '  tern-music resume [--window KEY] [--json]' \
     '  tern-music replay [--window KEY] [--json]' \
@@ -1746,9 +1746,69 @@ function mountPlayerUI(ctrl) {
 }
 '
 
+read_player_layout() {
+  local player=${1:-} layout line id first="" focused="" shown=0 active=0 zoomed=0 player_on_tab=0
+  local inspect=(tern inspect)
+  if [ "$WINDOW_SET" -eq 1 ]; then inspect+=(--window "$WINDOW_KEY"); fi
+  layout=$("${inspect[@]}" 2>/dev/null) || return 1
+
+  target=""
+  corner=""
+  current_owner=""
+  while IFS= read -r line; do
+    if [[ "$line" == [![:space:]]* ]]; then
+      shown=0
+      active=0
+      if [[ "$line" == *' (shown)'* ]]; then shown=1; fi
+    elif [[ "$line" == '  tab '* ]]; then
+      active=0
+      if [[ "$shown" == 1 && "$line" == *' (shown)'* ]]; then
+        active=1
+        if [[ "$line" == *' (zoomed)'* ]]; then zoomed=1; fi
+      fi
+    elif [[ "$line" =~ ^[[:space:]]+([0-9]+)[[:space:]]+ ]]; then
+      id=${BASH_REMATCH[1]}
+      if [[ "$id" == "$player" ]]; then
+        if [[ "$line" =~ [[:space:]]pip[[:space:]]+(tl|tr|bl|br)[[:space:]]+over[[:space:]]+([0-9]+) ]]; then
+          corner=${BASH_REMATCH[1]}
+          current_owner=${BASH_REMATCH[2]}
+          player_on_tab=$active
+        fi
+      elif [[ "$active" == 1 && "$line" != *' pip '* ]]; then
+        if [ -z "$first" ]; then first=$id; fi
+        if [[ "$line" == *' focused' ]]; then focused=$id; fi
+      fi
+    fi
+  done <<< "$layout"
+  if [[ "$player_on_tab" == 0 || "$zoomed" == 1 ]]; then
+    target=${focused:-$first}
+  fi
+  return 0
+}
+
+follow_player() {
+  local player=$1 target corner current_owner failures=0
+  local move=(tern pip "$player")
+  if [ "$WINDOW_SET" -eq 1 ]; then move+=(--window "$WINDOW_KEY"); fi
+  while sleep 1; do
+    load_state
+    [ "$STATE_BLOCK" = "$player" ] || return 0
+    if ! read_player_layout "$player"; then
+      failures=$((failures + 1))
+      [ "$failures" -lt 5 ] || return 0
+      continue
+    fi
+    failures=0
+    [ -n "$corner" ] || return 0
+    if [[ -n "$target" && "$target" != "$current_owner" ]]; then
+      "${move[@]}" --over "$target" --corner "$corner" || true
+    fi
+  done
+}
+
 cmd_play() {
   local source="" has_source=0 title="custom" meta="" sections="" minutes="5" volume="0.85"
-  local ui_mode=1 how="pip"
+  local ui_mode=1 how="pip" follow=1
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -1758,6 +1818,7 @@ cmd_play() {
       --minutes) [ "$#" -ge 2 ] || die "--minutes requires a value"; minutes=$2; shift 2 ;;
       --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
       --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --no-follow) follow=0; shift ;;
       --headless|--no-ui) ui_mode=0; shift ;;
       --ui) ui_mode=1; shift ;;
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
@@ -1783,7 +1844,7 @@ cmd_play() {
   done
 
   [ "$has_source" -eq 1 ] || die "play requires a JS composition file path or '-' for stdin"
-  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
+  case "$how" in pip|park|beside|below) ;; *) die "invalid --how: $how (expected pip, park, beside, or below)" ;; esac
   is_number "$minutes" || die "invalid --minutes: $minutes"
   [[ "$volume" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] ||
     die "--volume must be in (0, 1]"
@@ -1800,6 +1861,11 @@ cmd_play() {
 
   command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
   local owner="${OWNER_ARG:-${TERN_PANE:-}}"
+  if [[ "$ui_mode" == 0 || "$how" != pip || -n "$OWNER_ARG" ]]; then follow=0; fi
+  if [ "$follow" -eq 1 ]; then
+    local target corner current_owner
+    if read_player_layout && [ -n "$target" ]; then owner=$target; fi
+  fi
   [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
   is_int "$owner" || die "invalid owner block ID: $owner"
 
@@ -1809,6 +1875,8 @@ cmd_play() {
   local open_payload
   if [ "$ui_mode" -eq 0 ]; then
     open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
+  elif [ "$how" = "park" ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false,\"width\":720,\"height\":420}"
   elif [ "$how" = "pip" ]; then
     open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
   else
@@ -1886,6 +1954,9 @@ ${ui_helper}
 
   release_if_ui "$block_id" "$ui_mode"
   save_state "$block_id" "$title" "$ui_mode"
+  if [ "$follow" -eq 1 ]; then
+    follow_player "$block_id" </dev/null >/dev/null 2>&1 &
+  fi
   printf '%s\n' "$result"
 }
 

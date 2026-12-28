@@ -1,17 +1,23 @@
 ---
 name: tern-music
-description: Compose and play custom Web Audio music on the user's computer via Tern's browser (PiP player UI by default, or hidden background with --headless), or pause, resume, seek, adjust volume, check status, and stop playback. Use when asked to generate or play music, ambient soundscapes, or melodies, or to control active music playback.
+description: Compose and play custom Web Audio music on the user's computer via Tern's browser (PiP follows the active tab by default; use --no-follow, --how park, or --headless), or pause, resume, seek, adjust volume, check status, and stop playback. Use when asked to generate or play music, ambient soundscapes, or melodies, or to control active music playback.
 ---
 
 # Tern Music
 
-Run `scripts/tern-music` (path relative to this skill) by absolute path inside a Tern pane. It depends only on `bash` and `tern`: it opens a single-instance Tern browser block (floating PiP studio-monitor UI by default, or parked hidden with `--headless`), wires a stereo Web Audio mastering and 2.8s hall-reverb bus, executes a freshly generated composition script, supports live dragging/seeking along the waveform, and fades out automatically when a timed piece ends.
+Run `scripts/tern-music` (path relative to this skill) by absolute path inside a Tern pane. It uses `bash`, `tern`, and `sleep`: it opens a single-instance Tern browser block (floating PiP studio-monitor UI by default, or parked hidden with `--headless`), wires a stereo Web Audio mastering and 2.8s hall-reverb bus, executes a freshly generated composition script, supports live dragging/seeking along the waveform, and fades out automatically when a timed piece ends.
 
 ## Workflow
 
 1. **Compose for the request**: Generate an original Web Audio script tailored to the user's requested mood, genre, instruments, key, tempo, and duration (default 5 minutes; `--minutes 0` for continuous loop). Build multi-minute pieces with distinct sections, melody, harmony, and stereo depth rather than a static 4-bar loop. Make pieces seek-friendly by initializing bar/step indices from `api.seekOffset` (e.g. `let bar = Math.floor(api.seekOffset / BAR);`).
-2. **Play**: Pipe only the JS function body (statements evaluated inside `new AsyncFunction('api', source)`; do not wrap in `async (api) => { ... }`) to `/abs/path/scripts/tern-music play - --title "NAME" --meta "KEY · BPM" --sections "S1,S2,..." --minutes N [--volume 0.85] [--headless]`. Starting a new piece automatically fades out and closes any previous `tern-music` block.
+2. **Play**: Pipe only the JS function body (statements evaluated inside `new AsyncFunction('api', source)`; do not wrap in `async (api) => { ... }`) to `/abs/path/scripts/tern-music play - --title "NAME" --meta "KEY · BPM" --sections "S1,S2,..." --minutes N [--volume 0.85] [--how pip|park|beside|below] [--no-follow] [--headless]`. Starting a new piece automatically fades out and closes any previous `tern-music` block.
 3. **Control & report**: Use `pause`, `resume`, `seek`, `volume`, `status`, or `stop` as requested. Report the title, style/sections, duration, and block ID. Remote execution confirms Web Audio playback started, not whether local speakers are unmuted.
+
+## Player placement
+
+- Default PiP opens on the active tab. A background process checks the selected window once per second, preserving the corner across tab switches and following focus in zoomed tabs. It exits when the player closes, leaves PiP, is replaced, or five consecutive layout queries fail.
+- Use `--no-follow` to keep PiP on the invoking pane. An explicit `--owner BLOCK` also disables following.
+- Use `--how park` to keep the full player in parked panes, or `--how beside` / `--how below` to dock it. `--headless` skips the UI entirely. None of these modes starts a tracker.
 
 ## Commands
 
@@ -68,4 +74,4 @@ api.loop(() => {
 JS
 ```
 
-Requires `bash` and `tern` on `PATH`. Playback requires `$TERN_PANE` or `--owner BLOCK` attached to a live Tern window. Use `--window KEY` to select the window.
+Requires `bash` and `tern` on `PATH`, plus `sleep` for PiP following. Playback requires `$TERN_PANE` or `--owner BLOCK` attached to a live Tern window. Use `--window KEY` to select the window.
