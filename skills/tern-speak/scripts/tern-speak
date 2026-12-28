@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Speak text aloud or play a chime through Tern's browser block.
-# Shows a floating PiP acoustic-ripple UI by default, or runs hidden with --headless.
+# Shows a floating PiP acoustic-ripple canvas that follows the active tab by default;
+# supports --how pip|park|beside|below, --no-follow, and --headless (no UI).
 # Runtime dependencies: bash and tern.
 
 WINDOW_SET=0
@@ -10,6 +11,9 @@ WINDOW_KEY=""
 OWNER_ARG=""
 JSON_OUT=0
 BLOCK_ID=""
+CURRENT_OWNER=""
+CURRENT_TAB=""
+FOLLOW_ACTIVE=1
 
 die() {
   printf 'error: %s\n' "$1" >&2
@@ -19,8 +23,8 @@ die() {
 usage() {
   printf '%s\n' \
     'Usage:' \
-    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--how pip|beside|below] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
-    '  tern-speak chime [--preset info|done|warn] [--volume N] [--how pip|beside|below] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--how pip|park|beside|below] [--no-follow] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak chime [--preset info|done|warn] [--volume N] [--how pip|park|beside|below] [--no-follow] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
     '  tern-speak voices [--lang PREFIX] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]'
 }
 
@@ -99,6 +103,100 @@ tern_browser() {
   printf '%s' "$out"
 }
 
+tern_inspect_raw() {
+  local cmd=(tern inspect)
+  if [ "$WINDOW_SET" -eq 1 ]; then
+    cmd+=(--window "$WINDOW_KEY")
+  fi
+  "${cmd[@]}" 2>/dev/null
+}
+
+# Print "TAB_KEY|ZOOMED|TARGET_BLOCK|CUR_CORNER" for the window's currently shown tab.
+detect_shown_target() {
+  local watch_block=${1:-}
+  local out
+  out=$(tern_inspect_raw) || return 1
+
+  local in_shown_session=0 in_shown_tab=0
+  local tab_key="" zoomed=0 focused_id="" first_id="" cur_corner=""
+  local line id
+
+  while IFS= read -r line; do
+    if [[ "$line" != [[:space:]]* ]]; then
+      if [[ "$line" == *' (shown)'* ]]; then
+        in_shown_session=1
+      else
+        in_shown_session=0
+      fi
+      in_shown_tab=0
+      continue
+    fi
+
+    if [ -n "$watch_block" ] && [[ "$line" =~ ^[[:space:]]+${watch_block}[[:space:]]+.*pip[[:space:]]+(tl|tr|bl|br)[[:space:]]+over[[:space:]] ]]; then
+      cur_corner="${BASH_REMATCH[1]}"
+    fi
+
+    if [ "$in_shown_session" -eq 1 ] && [[ "$line" == '  tab '* ]]; then
+      if [[ "$line" == *' (shown)'* ]]; then
+        in_shown_tab=1
+        tab_key="${line%% (*}"
+        tab_key="${tab_key#  }"
+        if [[ "$line" == *' (zoomed)'* ]]; then
+          zoomed=1
+        else
+          zoomed=0
+        fi
+        focused_id=""
+        first_id=""
+      else
+        in_shown_tab=0
+      fi
+      continue
+    fi
+
+    if [ "$in_shown_tab" -eq 1 ] && [[ "$line" =~ ^[[:space:]]+([0-9]+)[[:space:]]+ ]]; then
+      id="${BASH_REMATCH[1]}"
+      [ "$id" = "$watch_block" ] && continue
+      [[ "$line" == *' pip '* ]] && continue
+      if [ -z "$first_id" ]; then
+        first_id=$id
+      fi
+      if [[ "$line" == *'  focused' ]] || [[ "$line" == *' focused' ]]; then
+        focused_id=$id
+      fi
+    fi
+  done <<< "$out"
+
+  local target="${focused_id:-$first_id}"
+  [ -n "$target" ] || return 1
+  printf '%s|%s|%s|%s\n' "$tab_key" "$zoomed" "$target" "$cur_corner"
+}
+
+follow_active_tab() {
+  [ -n "$BLOCK_ID" ] || return 0
+  local info tab_key zoomed target corner
+  info=$(detect_shown_target "$BLOCK_ID") || return 0
+  IFS='|' read -r tab_key zoomed target corner <<< "$info"
+  [ -n "$target" ] || return 0
+
+  # Move the PiP when switching tabs, or switching panes inside a zoomed tab.
+  if [ "$target" != "$CURRENT_OWNER" ] && { [ "$tab_key" != "$CURRENT_TAB" ] || [ "$zoomed" -eq 1 ]; }; then
+    local cmd=(tern pip "$BLOCK_ID" --over "$target")
+    if [ -n "$corner" ]; then
+      cmd+=(--corner "$corner")
+    fi
+    if [ "$WINDOW_SET" -eq 1 ]; then
+      cmd+=(--window "$WINDOW_KEY")
+    fi
+    if "${cmd[@]}" >/dev/null 2>&1; then
+      CURRENT_OWNER=$target
+      CURRENT_TAB=$tab_key
+    fi
+  else
+    CURRENT_TAB=$tab_key
+  fi
+}
+
 cleanup() {
   if [ -n "$BLOCK_ID" ]; then
     tern_browser_raw 10 "{\"op\":\"close\",\"block\":${BLOCK_ID}}" >/dev/null 2>&1 || true
@@ -113,12 +211,27 @@ open_block() {
   command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
 
   local owner="${OWNER_ARG:-${TERN_PANE:-}}"
+  CURRENT_TAB=""
+  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
+    local info tab_key zoomed target corner
+    if info=$(detect_shown_target); then
+      IFS='|' read -r tab_key zoomed target corner <<< "$info"
+      if [ -n "$target" ]; then
+        owner=$target
+        CURRENT_TAB=$tab_key
+      fi
+    fi
+  fi
+
   [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
   is_int "$owner" || die "invalid owner block ID: $owner"
+  CURRENT_OWNER=$owner
 
   local open_payload
   if [ "$ui_mode" -eq 0 ]; then
     open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
+  elif [ "$how" = "park" ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false,\"width\":520,\"height\":320}"
   elif [ "$how" = "pip" ]; then
     open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
   else
@@ -175,10 +288,11 @@ eval_block_string() {
 
 wait_ui_completion() {
   local timeout=$1
+  local track_follow=${2:-0}
   local deadline=$(( SECONDS + timeout ))
   local blocks_out rest entry
 
-  # Release the PiP block so the user can click Stop/Mute or press Esc/M unobstructed.
+  # Release the block so Esc and M shortcuts and manual close work unobstructed.
   release_block
 
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -206,6 +320,9 @@ wait_ui_completion() {
         eval_block_string 8 "$collect_js"
         return 0
       fi
+    fi
+    if [ "$track_follow" -eq 1 ]; then
+      follow_active_tab
     fi
     sleep 0.25
   done
@@ -322,7 +439,6 @@ function loadVoices(synth) {
 
 SPEAK_UI_JS='
 function mountSpeakUI(init) {
-  document.title = (init.titlePrefix || "Tern Speak") + " · Tern Speak";
   document.head.innerHTML = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%;
@@ -336,6 +452,7 @@ function mountSpeakUI(init) {
       width: 100%; height: 100%;
     }
   </style>`;
+  document.title = (init.titlePrefix || "Tern Speak") + " · Tern Speak";
 
   document.body.innerHTML = `<canvas id="ripple" aria-label="Tern Speak"></canvas>`;
 
@@ -348,6 +465,7 @@ function mountSpeakUI(init) {
     ended: false,
     energy: 0.95,
     pulseCount: 0,
+    lastDrawAt: 0,
     ripples: [],
   };
 
@@ -391,6 +509,7 @@ function mountSpeakUI(init) {
   }
 
   function drawFrame(now) {
+    st.lastDrawAt = now;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = canvas.clientWidth || 440;
     const h = canvas.clientHeight || 280;
@@ -413,7 +532,6 @@ function mountSpeakUI(init) {
     const targetEnergy = (st.muted || st.ended) ? 0.10 : 0.62;
     st.energy += (targetEnergy - st.energy) * 0.08;
 
-    // Warm ambient radial field behind the acoustic core
     const glowR = Math.max(coreR * 5.2, minSide * 0.42);
     const glowAlpha = (st.muted || st.ended) ? 0.06 : Math.min(0.34, 0.16 + st.energy * 0.14);
     const amb = ctx2d.createRadialGradient(cx, cy, coreR * 0.4, cx, cy, glowR);
@@ -454,7 +572,6 @@ function mountSpeakUI(init) {
         const wobble = st.muted ? 0 : Math.sin(p * Math.PI) * 3.4 * rp.strength;
         const lw = Math.max(1.8, rp.lineW * scaleW * (1 - p * 0.42));
 
-        // Soft trailing wave band behind each expanding front
         const bandInner = Math.max(coreR * 0.8, radius - Math.max(14, minSide * 0.095));
         const bandGrad = ctx2d.createRadialGradient(cx, cy, bandInner, cx, cy, radius + lw);
         bandGrad.addColorStop(0, "rgba(20, 20, 19, 0)");
@@ -470,7 +587,6 @@ function mountSpeakUI(init) {
         ctx2d.arc(cx, cy, radius + lw, 0, Math.PI * 2);
         ctx2d.fill();
 
-        // Wide luminous bloom stroke
         traceRing(cx, cy, radius, wobble, rp.wobbleFreq, rp.wobblePhase + p * 2.6);
         ctx2d.strokeStyle = rp.isSignal
           ? "rgba(242, 125, 66, " + (alpha * 0.34).toFixed(3) + ")"
@@ -478,7 +594,6 @@ function mountSpeakUI(init) {
         ctx2d.lineWidth = lw * 3.1;
         ctx2d.stroke();
 
-        // Crisp bright leading wavefront
         ctx2d.strokeStyle = rp.isSignal
           ? "rgba(255, 146, 86, " + alpha.toFixed(3) + ")"
           : "rgba(245, 241, 230, " + (alpha * 0.88).toFixed(3) + ")";
@@ -505,9 +620,12 @@ function mountSpeakUI(init) {
     ctx2d.beginPath();
     ctx2d.arc(cx, cy, Math.max(3.5, coreR * 0.36), 0, Math.PI * 2);
     ctx2d.fill();
+  }
 
-    if (!st.ended || st.ripples.length > 0) {
-      requestAnimationFrame(drawFrame);
+  function animate(now) {
+    drawFrame(now);
+    if (!st.ended || (!reducedMotion && st.ripples.length > 0)) {
+      requestAnimationFrame(animate);
     }
   }
 
@@ -525,7 +643,20 @@ function mountSpeakUI(init) {
   spawnRipple("voice", 0.92, 740);
   spawnRipple("accent", 1.05, 340);
   spawnRipple("accent", 1.15, 0);
-  requestAnimationFrame(drawFrame);
+  drawFrame(performance.now());
+  requestAnimationFrame(animate);
+
+  // Fallback redraw loop when WebKit throttles rAF on hidden or parked blocks.
+  const fallbackTick = setInterval(() => {
+    if (st.ended && (reducedMotion || st.ripples.length === 0)) {
+      clearInterval(fallbackTick);
+      return;
+    }
+    const now = performance.now();
+    if (now - st.lastDrawAt > 90) {
+      drawFrame(now);
+    }
+  }, 100);
 
   return {
     setPhase(phase) {
@@ -536,15 +667,18 @@ function mountSpeakUI(init) {
     setMuted(muted) {
       st.muted = Boolean(muted);
       if (!st.muted && !st.ended) spawnRipple("accent", 1.05);
+      drawFrame(performance.now());
     },
     setChunk() {
       spawnRipple("accent", 1.15);
       setTimeout(() => spawnRipple("voice", 0.92), 110);
+      drawFrame(performance.now());
     },
     pulse(kind, strength) {
       st.pulseCount++;
       const resolvedKind = (kind === "voice" && st.pulseCount % 2 === 1) ? "accent" : (kind || "voice");
       spawnRipple(resolvedKind, strength);
+      if (performance.now() - st.lastDrawAt > 80) drawFrame(performance.now());
     },
   };
 }
@@ -557,6 +691,7 @@ cmd_chime() {
       --preset) [ "$#" -ge 2 ] || die "--preset requires a value"; preset=$2; shift 2 ;;
       --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
       --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --no-follow) FOLLOW_ACTIVE=0; shift ;;
       --headless) ui_mode=0; shift ;;
       --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
@@ -568,7 +703,7 @@ cmd_chime() {
   done
 
   case "$preset" in info|done|warn) ;; *) die "invalid --preset: $preset" ;; esac
-  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
+  case "$how" in park|pip|beside|below) ;; *) die "invalid --how: $how (expected pip, park, beside, or below)" ;; esac
   is_number "$volume" || die "invalid --volume: $volume"
   is_int "$timeout" || die "invalid --timeout: $timeout"
 
@@ -627,8 +762,7 @@ ${ui_helper}
       const res = await playChime(preset, volume, {
         isMuted: () => muted,
         onControl: ctl => { activeCtl = ctl; },
-        onNote: (freq, dur, idx) => {
-          ui.setChunk(idx);
+        onNote: freq => {
           ui.pulse('chime', Math.min(1.15, 0.72 + (freq / 1200) * 0.4));
         },
       });
@@ -658,10 +792,15 @@ ${ui_helper}
   return 'OK\\nSTARTED';
 }"
 
+  local track_follow=0
+  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
+    track_follow=1
+  fi
+
   open_block "$ui_mode" "$how"
   if [ "$ui_mode" -eq 1 ]; then
     eval_block_string 15 "$js_fn" >/dev/null
-    wait_ui_completion "$timeout"
+    wait_ui_completion "$timeout" "$track_follow"
   else
     eval_block_string "$timeout" "$js_fn"
   fi
@@ -722,6 +861,7 @@ cmd_say() {
       --pitch) [ "$#" -ge 2 ] || die "--pitch requires a value"; pitch=$2; shift 2 ;;
       --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
       --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --no-follow) FOLLOW_ACTIVE=0; shift ;;
       --headless) ui_mode=0; shift ;;
       --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
@@ -767,7 +907,7 @@ cmd_say() {
   fi
   [ -n "$text" ] || die "text to speak is empty"
 
-  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
+  case "$how" in park|pip|beside|below) ;; *) die "invalid --how: $how (expected pip, park, beside, or below)" ;; esac
   is_number "$rate" || die "invalid --rate: $rate"
   is_number "$pitch" || die "invalid --pitch: $pitch"
   is_number "$volume" || die "invalid --volume: $volume"
@@ -968,7 +1108,7 @@ ${ui_helper}
     const cadenceMs = Math.round(260 / Math.max(0.6, Math.min(2.2, cfg.rate)));
 
     for (let i = 0; i < chunks.length && !stopped; i++) {
-      if (ui) ui.setChunk(i, chunks[i]);
+      if (ui) ui.setChunk();
       let offset = 0;
 
       while (!stopped) {
@@ -1104,10 +1244,15 @@ ${ui_helper}
   return 'OK\\nSTARTED';
 }"
 
+  local track_follow=0
+  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
+    track_follow=1
+  fi
+
   open_block "$ui_mode" "$how"
   if [ "$ui_mode" -eq 1 ]; then
     eval_block_string 15 "$js_fn" >/dev/null
-    wait_ui_completion "$timeout"
+    wait_ui_completion "$timeout" "$track_follow"
   else
     eval_block_string "$timeout" "$js_fn"
   fi
