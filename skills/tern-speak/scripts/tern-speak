@@ -1,0 +1,533 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Speak text aloud or play a chime through Tern's hidden browser block.
+# Runtime dependencies: bash (builtins only) and tern.
+
+WINDOW_SET=0
+WINDOW_KEY=""
+OWNER_ARG=""
+JSON_OUT=0
+BLOCK_ID=""
+
+die() {
+  printf 'error: %s\n' "$1" >&2
+  exit 1
+}
+
+usage() {
+  printf '%s\n' \
+    'Usage:' \
+    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak chime [--preset info|done|warn] [--volume N] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak voices [--lang PREFIX] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]'
+}
+
+is_int() {
+  [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+is_number() {
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]
+}
+
+json_escape() {
+  local s=$1
+  # Replace stray control characters outside \b \t \n \f \r so JSON stays valid.
+  s=${s//[$'\x01'-$'\x07'$'\x0b'$'\x0e'-$'\x1f']/ }
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  s=${s//$'\b'/\\b}
+  s=${s//$'\f'/\\f}
+  printf '%s' "$s"
+}
+
+json_unescape() {
+  local rest=$1 out="" ch
+  while [[ "$rest" == *\\* ]]; do
+    out+=${rest%%\\*}
+    rest=${rest#*\\}
+    ch=${rest:0:1}
+    rest=${rest:1}
+    case "$ch" in
+      '"') out+='"' ;;
+      '\') out+='\' ;;
+      '/') out+='/' ;;
+      n) out+=$'\n' ;;
+      r) out+=$'\r' ;;
+      t) out+=$'\t' ;;
+      b) out+=$'\b' ;;
+      f) out+=$'\f' ;;
+      *) out+="\\$ch" ;;
+    esac
+  done
+  printf '%s' "${out}${rest}"
+}
+
+tern_browser() {
+  local timeout=$1
+  local payload=$2
+  local cmd=(tern browser)
+  if [ "$WINDOW_SET" -eq 1 ]; then
+    cmd+=(--window "$WINDOW_KEY")
+  fi
+  cmd+=(--timeout "$timeout" "$payload")
+
+  local out status=0
+  out=$("${cmd[@]}" 2>&1) || status=$?
+  if [ "$status" -eq 124 ]; then
+    die "tern browser timed out after ${timeout}s"
+  fi
+  if [ -z "$out" ]; then
+    die "tern browser returned no output (exit ${status})"
+  fi
+  if [[ "$out" == *'"error":'* ]]; then
+    die "tern browser error: $out"
+  fi
+  if [ "$status" -ne 0 ]; then
+    die "tern browser failed (exit ${status}): $out"
+  fi
+  printf '%s' "$out"
+}
+
+cleanup() {
+  if [ -n "$BLOCK_ID" ]; then
+    local cmd=(tern browser)
+    if [ "$WINDOW_SET" -eq 1 ]; then
+      cmd+=(--window "$WINDOW_KEY")
+    fi
+    cmd+=(--timeout 10 "{\"op\":\"close\",\"block\":${BLOCK_ID}}")
+    "${cmd[@]}" >/dev/null 2>&1 || true
+    BLOCK_ID=""
+  fi
+}
+
+open_hidden_block() {
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+
+  local owner="${OWNER_ARG:-${TERN_PANE:-}}"
+  [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
+  is_int "$owner" || die "invalid owner block ID: $owner"
+
+  local out
+  out=$(tern_browser 15 "{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}")
+  if [[ "$out" =~ \"block\":([0-9]+) ]]; then
+    BLOCK_ID="${BASH_REMATCH[1]}"
+  else
+    die "unexpected open response: $out"
+  fi
+  trap cleanup EXIT
+}
+
+eval_block_string() {
+  local timeout=$1
+  local js_fn=$2
+  local escaped_js out raw value
+
+  escaped_js=$(json_escape "$js_fn")
+  out=$(tern_browser "$timeout" "{\"op\":\"eval\",\"block\":${BLOCK_ID},\"function\":\"${escaped_js}\"}")
+
+  case "$out" in
+    '{"ok":{"value":"'*'"}}')
+      raw=${out#'{"ok":{"value":"'}
+      raw=${raw%'"}}'}
+      value=$(json_unescape "$raw")
+      ;;
+    *)
+      die "unexpected eval response: $out"
+      ;;
+  esac
+
+  case "$value" in
+    $'OK\n'*)
+      printf '%s\n' "${value#$'OK\n'}"
+      ;;
+    $'ERR\n'*)
+      die "${value#$'ERR\n'}"
+      ;;
+    *)
+      die "unexpected script result: $value"
+      ;;
+  esac
+}
+
+CHIME_HELPER_JS='
+const CHIME_PRESETS = {
+  info: [[523.25, 0.00, 0.36], [659.25, 0.13, 0.36], [783.99, 0.26, 0.36], [1046.50, 0.39, 0.42]],
+  done: [[587.33, 0.00, 0.28], [880.00, 0.14, 0.42]],
+  warn: [[440.00, 0.00, 0.20], [349.23, 0.22, 0.20], [440.00, 0.44, 0.26]],
+};
+async function playChime(preset, volume) {
+  const notes = CHIME_PRESETS[preset];
+  if (!notes) throw new Error("unknown chime preset: " + preset);
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error("AudioContext unavailable");
+  const ctx = new AC();
+  try {
+    await ctx.resume();
+    if (ctx.state !== "running") throw new Error("AudioContext state is " + ctx.state);
+    const base = ctx.currentTime + 0.04;
+    let maxEnd = 0;
+    for (const [freq, offset, dur] of notes) {
+      const start = base + offset;
+      const end = start + dur;
+      if (offset + dur > maxEnd) maxEnd = offset + dur;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(volume, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(end + 0.02);
+    }
+    await new Promise(r => setTimeout(r, Math.ceil((maxEnd + 0.12) * 1000)));
+    return { ok: true, preset, state: ctx.state, duration_s: Number(ctx.currentTime.toFixed(3)), sample_rate: ctx.sampleRate };
+  } finally {
+    await ctx.close();
+  }
+}
+'
+
+VOICES_HELPER_JS='
+function loadVoices(synth) {
+  return new Promise(resolve => {
+    const now = synth.getVoices();
+    if (now.length) return resolve(now);
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(synth.getVoices()); } };
+    synth.onvoiceschanged = finish;
+    setTimeout(finish, 1200);
+  });
+}
+'
+
+cmd_chime() {
+  local preset="info" volume="0.35" timeout="15"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --preset) [ "$#" -ge 2 ] || die "--preset requires a value"; preset=$2; shift 2 ;;
+      --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
+      --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
+      --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option for chime: $1" ;;
+    esac
+  done
+
+  case "$preset" in info|done|warn) ;; *) die "invalid --preset: $preset" ;; esac
+  is_number "$volume" || die "invalid --volume: $volume"
+  is_int "$timeout" || die "invalid --timeout: $timeout"
+
+  local js_fn
+  js_fn="async () => {
+${CHIME_HELPER_JS}
+  const volume = ${volume};
+  if (!(volume > 0 && volume <= 1)) return 'ERR\\n--volume must be in (0, 1]';
+  try {
+    const res = await playChime(\"${preset}\", volume);
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(res);
+    return 'OK\\nCHIME preset=' + res.preset + ' duration=' + res.duration_s + 's sample_rate=' + res.sample_rate;
+  } catch (e) {
+    return 'ERR\\n' + (e && e.message ? e.message : String(e));
+  }
+}"
+
+  open_hidden_block
+  eval_block_string "$timeout" "$js_fn"
+}
+
+cmd_voices() {
+  local lang="" timeout="15"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --lang) [ "$#" -ge 2 ] || die "--lang requires a value"; lang=$2; shift 2 ;;
+      --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
+      --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option for voices: $1" ;;
+    esac
+  done
+
+  is_int "$timeout" || die "invalid --timeout: $timeout"
+  local lang_js
+  lang_js=$(json_escape "$lang")
+
+  local js_fn
+  js_fn="async () => {
+${VOICES_HELPER_JS}
+  const synth = window.speechSynthesis;
+  if (!synth) return 'ERR\\nspeechSynthesis unavailable';
+  const filter = \"${lang_js}\".toLowerCase();
+  const voices = await loadVoices(synth);
+  const seen = new Set();
+  const list = [];
+  for (const v of voices) {
+    const lang = (v.lang || '').replace('_', '-');
+    if (filter && !lang.toLowerCase().startsWith(filter)) continue;
+    const key = v.name + '|' + lang;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ name: v.name, lang, local: Boolean(v.localService) });
+  }
+  if (${JSON_OUT}) return 'OK\\n' + JSON.stringify({ ok: true, count: list.length, voices: list });
+  return 'OK\\n' + list.map(v => v.name + '\\t' + v.lang).join('\\n');
+}"
+
+  open_hidden_block
+  eval_block_string "$timeout" "$js_fn"
+}
+
+cmd_say() {
+  local text="" has_text=0 lang="" voice="" rate="1.05" pitch="1.0" volume="1.0"
+  local chime="" timeout=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --lang) [ "$#" -ge 2 ] || die "--lang requires a value"; lang=$2; shift 2 ;;
+      --voice) [ "$#" -ge 2 ] || die "--voice requires a value"; voice=$2; shift 2 ;;
+      --rate) [ "$#" -ge 2 ] || die "--rate requires a value"; rate=$2; shift 2 ;;
+      --pitch) [ "$#" -ge 2 ] || die "--pitch requires a value"; pitch=$2; shift 2 ;;
+      --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
+      --timeout) [ "$#" -ge 2 ] || die "--timeout requires a value"; timeout=$2; shift 2 ;;
+      --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      --chime)
+        if [ "$#" -ge 2 ] && { [ "$2" = "info" ] || [ "$2" = "done" ] || [ "$2" = "warn" ]; }; then
+          chime=$2
+          shift 2
+        else
+          chime="info"
+          shift
+        fi
+        ;;
+      -h|--help) usage; exit 0 ;;
+      --)
+        shift
+        if [ "$#" -gt 0 ] && [ "$has_text" -eq 0 ]; then
+          text=$1; has_text=1; shift
+        fi
+        ;;
+      -*)
+        if [ "$1" = "-" ] && [ "$has_text" -eq 0 ]; then
+          text="-"; has_text=1; shift
+        else
+          die "unknown option for say: $1"
+        fi
+        ;;
+      *)
+        if [ "$has_text" -eq 0 ]; then
+          text=$1; has_text=1; shift
+        else
+          die "unexpected argument for say: $1"
+        fi
+        ;;
+    esac
+  done
+
+  [ "$has_text" -eq 1 ] || die "say requires TEXT (or '-' for stdin)"
+  if [ "$text" = "-" ]; then
+    text=""
+    IFS= read -r -d '' text || true
+  fi
+  [ -n "$text" ] || die "text to speak is empty"
+
+  is_number "$rate" || die "invalid --rate: $rate"
+  is_number "$pitch" || die "invalid --pitch: $pitch"
+  is_number "$volume" || die "invalid --volume: $volume"
+
+  if [ -z "$timeout" ]; then
+    local char_len=${#text}
+    if [[ "$rate" == 0.* ]]; then
+      timeout=$(( char_len * 2 + 25 ))
+    else
+      timeout=$(( char_len + 25 ))
+    fi
+  else
+    is_int "$timeout" || die "invalid --timeout: $timeout"
+  fi
+
+  local js_timeout_ms=$(( (timeout > 10 ? timeout - 3 : 10) * 1000 ))
+  local text_js lang_js voice_js chime_js
+  text_js=$(json_escape "$text")
+  lang_js=$(json_escape "$lang")
+  voice_js=$(json_escape "$voice")
+  chime_js=$(json_escape "$chime")
+
+  local js_fn
+  js_fn="async () => {
+${CHIME_HELPER_JS}
+${VOICES_HELPER_JS}
+  const cfg = {
+    text: \"${text_js}\",
+    lang: \"${lang_js}\",
+    voice: \"${voice_js}\",
+    rate: ${rate},
+    pitch: ${pitch},
+    volume: ${volume},
+    chime: \"${chime_js}\",
+    timeoutMs: ${js_timeout_ms},
+    jsonOut: ${JSON_OUT},
+  };
+  if (!(cfg.rate >= 0.1 && cfg.rate <= 10)) return 'ERR\\n--rate must be between 0.1 and 10.0';
+  if (!(cfg.pitch >= 0 && cfg.pitch <= 2)) return 'ERR\\n--pitch must be between 0.0 and 2.0';
+  if (!(cfg.volume >= 0 && cfg.volume <= 1)) return 'ERR\\n--volume must be between 0.0 and 1.0';
+
+  const cleaned = cfg.text.replace(/\\r\\n?/g, '\\n').trim();
+  if (!cleaned) return 'ERR\\ntext to speak is empty';
+
+  // Split along sentence/clause boundaries so WebKit utterances do not stall.
+  function splitChunks(str, maxChars) {
+    const pieces = str.match(/[^。！？；.!?\\n]+[。！？；.!?\\n]*/g) || [str];
+    const out = [];
+    let cur = '';
+    const flush = () => { if (cur) { out.push(cur); cur = ''; } };
+    for (const rawPiece of pieces) {
+      const p = rawPiece.trim();
+      if (!p) continue;
+      if (p.length > maxChars) {
+        flush();
+        for (const rawSub of (p.match(/[^，、,;:]+[，、,;:]*/g) || [p])) {
+          const sub = rawSub.trim();
+          if (!sub) continue;
+          if (sub.length > maxChars) {
+            flush();
+            for (let i = 0; i < sub.length; i += maxChars) {
+              const seg = sub.slice(i, i + maxChars).trim();
+              if (seg) out.push(seg);
+            }
+          } else if (cur && cur.length + 1 + sub.length > maxChars) {
+            flush(); cur = sub;
+          } else {
+            cur = cur ? cur + ' ' + sub : sub;
+          }
+        }
+        flush();
+      } else if (cur && cur.length + 1 + p.length > maxChars) {
+        flush(); cur = p;
+      } else {
+        cur = cur ? cur + ' ' + p : p;
+      }
+    }
+    flush();
+    return out;
+  }
+
+  const chunks = splitChunks(cleaned, 180);
+  const autoLang = /[\\u3400-\\u4dbf\\u4e00-\\u9fff]/.test(cleaned) ? 'zh-TW' : 'en-US';
+  const requestedLang = cfg.lang || autoLang;
+
+  if (cfg.chime) {
+    try { await playChime(cfg.chime, 0.32); }
+    catch (e) { return 'ERR\\nchime failed: ' + (e && e.message ? e.message : String(e)); }
+  }
+
+  const synth = window.speechSynthesis;
+  if (!synth) return 'ERR\\nspeechSynthesis unavailable';
+  const voices = await loadVoices(synth);
+
+  const norm = s => (s || '').replace('_', '-').toLowerCase();
+  const targetLang = norm(requestedLang);
+  const langBase = targetLang.split('-')[0];
+  const preferred = {
+    'zh-cn': ['tingting', 'lili', 'siri', 'enhanced', 'premium'],
+    'zh-tw': ['meijia', 'siri', 'enhanced', 'premium'],
+    'zh-hk': ['sinji', 'siri', 'enhanced', 'premium'],
+    'en': ['samantha', 'alex', 'daniel', 'karen', 'moira', 'siri', 'enhanced', 'premium'],
+  };
+  const novelty = new Set([
+    'eddy', 'shelley', 'grandma', 'grandpa', 'reed', 'rocko', 'flo', 'sandy',
+    'albert', 'bad news', 'bahh', 'bells', 'boing', 'bubbles', 'cellos',
+    'good news', 'jester', 'organ', 'superstar', 'trinoids', 'whisper', 'wobble', 'zarvox',
+  ]);
+
+  function pickVoice() {
+    if (cfg.voice) {
+      const q = cfg.voice.toLowerCase();
+      const exact = voices.filter(v => v.name.toLowerCase() === q);
+      if (exact.length) return exact.find(v => norm(v.lang) === targetLang) || exact[0];
+      const part = voices.filter(v => v.name.toLowerCase().includes(q));
+      if (part.length) return part.find(v => norm(v.lang) === targetLang) || part[0];
+      return null;
+    }
+    const exactLang = voices.filter(v => norm(v.lang) === targetLang);
+    const sameBase = voices.filter(v => norm(v.lang).startsWith(langBase));
+    const pool = exactLang.length ? exactLang : sameBase;
+    if (!pool.length) return null;
+    const prefs = preferred[targetLang] || preferred[langBase] || [];
+    for (const token of prefs) {
+      const hit = pool.find(v => v.name.toLowerCase().includes(token));
+      if (hit) return hit;
+    }
+    return pool.find(v => !novelty.has(v.name.toLowerCase())) || pool[0];
+  }
+
+  const selected = pickVoice();
+  if (cfg.voice && !selected) return 'ERR\\nvoice not found: ' + cfg.voice;
+
+  const t0 = Date.now();
+  const deadline = t0 + cfg.timeoutMs;
+  synth.cancel();
+
+  for (let i = 0; i < chunks.length; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      synth.cancel();
+      return 'ERR\\nspeech timed out at chunk ' + (i + 1) + '/' + chunks.length;
+    }
+    const res = await new Promise(resolve => {
+      const u = new SpeechSynthesisUtterance(chunks[i]);
+      u.lang = selected ? selected.lang : requestedLang;
+      if (selected) u.voice = selected;
+      u.rate = cfg.rate;
+      u.pitch = cfg.pitch;
+      u.volume = cfg.volume;
+      let settled = false;
+      const finish = payload => { if (!settled) { settled = true; clearTimeout(timer); resolve(payload); } };
+      const timer = setTimeout(() => { synth.cancel(); finish({ ok: false, error: 'utterance timeout' }); }, remaining);
+      u.onend = () => finish({ ok: true });
+      u.onerror = e => finish({ ok: false, error: e.error || 'speech error' });
+      synth.speak(u);
+    });
+    if (!res.ok) return 'ERR\\nspeech failed at chunk ' + (i + 1) + '/' + chunks.length + ': ' + res.error;
+  }
+
+  const elapsedMs = Date.now() - t0;
+  const voiceLabel = selected ? selected.name + ' (' + selected.lang + ')' : 'default';
+  const result = { ok: true, voice: voiceLabel, lang: selected ? selected.lang : requestedLang, chunks: chunks.length, elapsed_ms: elapsedMs };
+  if (cfg.jsonOut) return 'OK\\n' + JSON.stringify(result);
+  return 'OK\\nSPOKEN voice=' + voiceLabel + ' chunks=' + chunks.length + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's';
+}"
+
+  open_hidden_block
+  eval_block_string "$timeout" "$js_fn"
+}
+
+main() {
+  if [ "$#" -lt 1 ]; then
+    usage >&2
+    exit 1
+  fi
+  local cmd=$1
+  shift
+  case "$cmd" in
+    say) cmd_say "$@" ;;
+    chime) cmd_chime "$@" ;;
+    voices) cmd_voices "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $cmd (expected say, chime, or voices)" ;;
+  esac
+}
+
+main "$@"

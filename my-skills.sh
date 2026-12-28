@@ -58,6 +58,7 @@ LOCAL_SKILLS=(
   "explain-by-questions"
   "x-search"
   "mijia"
+  "tern-speak"
 )
 
 REMOTE_SKILLS=(
