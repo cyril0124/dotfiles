@@ -1,0 +1,1913 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run custom Web Audio compositions inside a single-instance Tern browser block.
+# Shows a studio-monitor PiP UI (with draggable waveform seek) by default, or runs hidden with --headless.
+# Runtime dependencies: bash (builtins only) and tern.
+
+umask 077
+STATE_FILE="${TERN_MUSIC_STATE:-${XDG_RUNTIME_DIR:-$HOME}/.tern-music-${UID}.state}"
+
+WINDOW_SET=0
+WINDOW_KEY=""
+OWNER_ARG=""
+JSON_OUT=0
+
+STATE_BLOCK=""
+STATE_TITLE=""
+STATE_UI=1
+STATE_WINDOW_SET=0
+STATE_WINDOW_KEY=""
+
+die() {
+  printf 'error: %s\n' "$1" >&2
+  exit 1
+}
+
+usage() {
+  printf '%s\n' \
+    'Usage:' \
+    '  tern-music play <FILE|-> [--title NAME] [--meta TEXT] [--sections CSV] [--minutes N] [--volume V] [--how pip|beside|below] [--headless] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-music pause [--window KEY] [--json]' \
+    '  tern-music resume [--window KEY] [--json]' \
+    '  tern-music replay [--window KEY] [--json]' \
+    '  tern-music seek <SEC|MM:SS> [--window KEY] [--json]' \
+    '  tern-music volume <0.0-1.0> [--window KEY] [--json]' \
+    '  tern-music status [--window KEY] [--json]' \
+    '  tern-music stop [--window KEY] [--json]'
+}
+
+is_int() {
+  [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+is_number() {
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]
+}
+
+parse_seek_seconds() {
+  local raw=$1
+  if is_number "$raw"; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  if [[ "$raw" =~ ^([0-9]+):([0-5][0-9])$ ]]; then
+    local mins=$((10#${BASH_REMATCH[1]}))
+    local secs=$((10#${BASH_REMATCH[2]}))
+    printf '%s' $((mins * 60 + secs))
+    return 0
+  fi
+  die "invalid seek time: $raw (expected seconds like 90 or MM:SS like 1:30)"
+}
+
+strip_leading_js_trivia() {
+  local s=$1 prev=""
+  while [ "$s" != "$prev" ]; do
+    prev=$s
+    while [[ "$s" == [[:space:]]* ]]; do
+      s=${s#?}
+    done
+    if [[ "$s" == //* ]]; then
+      if [[ "$s" == *$'\n'* ]]; then
+        s=${s#*$'\n'}
+      else
+        s=""
+      fi
+    elif [[ "$s" == '/*'*"*/"* ]]; then
+      s=${s#*'*/'}
+    fi
+  done
+  printf '%s' "$s"
+}
+
+validate_piece_source() {
+  local src=$1 trimmed head tail
+  trimmed=$(strip_leading_js_trivia "$src")
+  [ -n "$trimmed" ] || die "composition JS has no executable statements"
+
+  head=${trimmed:0:200}
+  # Reject uncalled function wrappers before stopping any active playback.
+  local re_arrow='^(async[[:space:]]+)?(\([^()]*\)|[A-Za-z_$][A-Za-z0-9_$]*)[[:space:]]*=>'
+  local re_anon_fn='^(async[[:space:]]+)?function[[:space:]]*\('
+  local re_paren_fn='^\([[:space:]]*(async[[:space:]]+)?((\([^()]*\)|[A-Za-z_$][A-Za-z0-9_$]*)[[:space:]]*=>|function([[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*)?[[:space:]]*\()'
+
+  if [[ "$head" =~ $re_arrow ]] || [[ "$head" =~ $re_anon_fn ]]; then
+    die "composition must be a JS function body, not a function wrapper (e.g. 'async (api) => { ... }'); remove the outer wrapper and use 'api' directly"
+  fi
+
+  if [[ "$head" =~ $re_paren_fn ]]; then
+    # Allow IIFEs such as (() => { ... })(), which end with an invocation rather than '})'.
+    tail=$trimmed
+    while [[ "$tail" == *[[:space:]] ]] || [[ "$tail" == *';' ]]; do
+      tail=${tail%?}
+    done
+    if [[ "$tail" == *'})' ]]; then
+      die "composition must be a JS function body, not a parenthesized function wrapper; remove the outer wrapper and use 'api' directly"
+    fi
+  fi
+}
+
+json_escape() {
+  local s=$1
+  # Replace stray control characters outside \b \t \n \f \r so JSON stays valid.
+  s=${s//[$'\x01'-$'\x07'$'\x0b'$'\x0e'-$'\x1f']/ }
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  s=${s//$'\b'/\\b}
+  s=${s//$'\f'/\\f}
+  printf '%s' "$s"
+}
+
+json_unescape() {
+  local rest=$1 out="" ch
+  while [[ "$rest" == *\\* ]]; do
+    out+=${rest%%\\*}
+    rest=${rest#*\\}
+    ch=${rest:0:1}
+    rest=${rest:1}
+    case "$ch" in
+      '"') out+='"' ;;
+      '\') out+='\' ;;
+      '/') out+='/' ;;
+      n) out+=$'\n' ;;
+      r) out+=$'\r' ;;
+      t) out+=$'\t' ;;
+      b) out+=$'\b' ;;
+      f) out+=$'\f' ;;
+      *) out+="\\$ch" ;;
+    esac
+  done
+  printf '%s' "${out}${rest}"
+}
+
+load_state() {
+  STATE_BLOCK=""
+  STATE_TITLE=""
+  STATE_UI=1
+  STATE_WINDOW_SET=0
+  STATE_WINDOW_KEY=""
+  [ -r "$STATE_FILE" ] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in
+      BLOCK_ID) STATE_BLOCK=$v ;;
+      TITLE) STATE_TITLE=$v ;;
+      UI) STATE_UI=${v:-1} ;;
+      WINDOW_SET) STATE_WINDOW_SET=${v:-0} ;;
+      WINDOW_KEY) STATE_WINDOW_KEY=$v ;;
+    esac
+  done < "$STATE_FILE"
+}
+
+save_state() {
+  local block_id=$1 title=$2 ui_mode=$3
+  printf 'BLOCK_ID=%s\nTITLE=%s\nUI=%s\nWINDOW_SET=%s\nWINDOW_KEY=%s\n' \
+    "$block_id" "$title" "$ui_mode" "$WINDOW_SET" "$WINDOW_KEY" > "$STATE_FILE"
+}
+
+clear_state() {
+  if [ -e "$STATE_FILE" ]; then
+    : > "$STATE_FILE"
+  fi
+}
+
+tern_browser_raw() {
+  local timeout=$1
+  local payload=$2
+  local use_win=$3
+  local win_key=$4
+  local cmd=(tern browser)
+  if [ "$use_win" -eq 1 ]; then
+    cmd+=(--window "$win_key")
+  fi
+  cmd+=(--timeout "$timeout" "$payload")
+  "${cmd[@]}" 2>&1
+}
+
+tern_browser() {
+  local timeout=$1
+  local payload=$2
+  local out status=0
+  out=$(tern_browser_raw "$timeout" "$payload" "$WINDOW_SET" "$WINDOW_KEY") || status=$?
+  if [ "$status" -eq 124 ]; then
+    die "tern browser timed out after ${timeout}s"
+  fi
+  if [ -z "$out" ]; then
+    die "tern browser returned no output (exit ${status})"
+  fi
+  if [[ "$out" == *'"error":'* ]]; then
+    die "tern browser error: $out"
+  fi
+  if [ "$status" -ne 0 ]; then
+    die "tern browser failed (exit ${status}): $out"
+  fi
+  printf '%s' "$out"
+}
+
+release_if_ui() {
+  local block_id=$1 ui_mode=$2
+  if [ "$ui_mode" -eq 1 ]; then
+    tern_browser_raw 8 "{\"op\":\"release\",\"block\":${block_id}}" "$WINDOW_SET" "$WINDOW_KEY" >/dev/null 2>&1 || true
+  fi
+}
+
+eval_block_string() {
+  local block_id=$1
+  local timeout=$2
+  local js_fn=$3
+  local escaped_js out raw value
+
+  escaped_js=$(json_escape "$js_fn")
+  out=$(tern_browser "$timeout" "{\"op\":\"eval\",\"block\":${block_id},\"function\":\"${escaped_js}\"}")
+
+  case "$out" in
+    '{"ok":{"value":"'*'"}}')
+      raw=${out#'{"ok":{"value":"'}
+      raw=${raw%'"}}'}
+      value=$(json_unescape "$raw")
+      ;;
+    *)
+      die "unexpected eval response: $out"
+      ;;
+  esac
+
+  case "$value" in
+    $'OK\n'*)
+      printf '%s\n' "${value#$'OK\n'}"
+      ;;
+    $'ERR\n'*)
+      die "${value#$'ERR\n'}"
+      ;;
+    *)
+      die "unexpected script result: $value"
+      ;;
+  esac
+}
+
+is_missing_block() {
+  [[ "$1" == *'"kind":"not_found"'* &&
+     "$1" == *"no browser block ${STATE_BLOCK} in this window"* ]]
+}
+
+stop_recorded_block() {
+  load_state
+  [ -n "$STATE_BLOCK" ] || return 0
+  local use_win=$STATE_WINDOW_SET
+  local win_key=$STATE_WINDOW_KEY
+  if [ "$WINDOW_SET" -eq 1 ]; then
+    use_win=1
+    win_key=$WINDOW_KEY
+  fi
+  local fade_js='async () => { if (window.__ternMusic && window.__ternMusic.fadeOut) { await window.__ternMusic.fadeOut(0.22); } return "ok"; }'
+  local escaped
+  escaped=$(json_escape "$fade_js")
+  tern_browser_raw 5 "{\"op\":\"eval\",\"block\":${STATE_BLOCK},\"function\":\"${escaped}\"}" "$use_win" "$win_key" >/dev/null 2>&1 || true
+  local close_out
+  local close_status=0
+  close_out=$(tern_browser_raw 8 "{\"op\":\"close\",\"block\":${STATE_BLOCK}}" "$use_win" "$win_key") || close_status=$?
+  if is_missing_block "$close_out"; then
+    clear_state
+    return 0
+  fi
+  [ "$close_status" -eq 0 ] ||
+    die "close failed (exit $close_status): $close_out"
+  [[ "$close_out" == *'"ok":'* ]] || die "close failed: $close_out"
+  clear_state
+}
+
+cmd_stop() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option for stop: $1" ;;
+    esac
+  done
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  load_state
+  if [ -z "$STATE_BLOCK" ]; then
+    if [ "$JSON_OUT" -eq 1 ]; then
+      printf '%s\n' '{"ok":true,"stopped":false,"reason":"no active session"}'
+    else
+      printf 'STOPPED (no active session)\n'
+    fi
+    return 0
+  fi
+
+  local prev_block=$STATE_BLOCK
+  local prev_title=$STATE_TITLE
+  stop_recorded_block
+  if [ "$JSON_OUT" -eq 1 ]; then
+    printf '{"ok":true,"stopped":true,"block":%s,"title":"%s"}\n' "$prev_block" "$(json_escape "$prev_title")"
+  else
+    printf 'STOPPED block=%s title=%s\n' "$prev_block" "$prev_title"
+  fi
+}
+
+cmd_status() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option for status: $1" ;;
+    esac
+  done
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  load_state
+  if [ -z "$STATE_BLOCK" ]; then
+    if [ "$JSON_OUT" -eq 1 ]; then
+      printf '%s\n' '{"ok":true,"playing":false}'
+    else
+      printf 'IDLE (no active session)\n'
+    fi
+    return 0
+  fi
+
+  if [ "$WINDOW_SET" -eq 0 ] && [ "$STATE_WINDOW_SET" -eq 1 ]; then
+    WINDOW_SET=1
+    WINDOW_KEY=$STATE_WINDOW_KEY
+  fi
+
+  local js_fn
+  js_fn="() => {
+    const m = window.__ternMusic;
+    if (!m) return 'ERR\\nno player state in block';
+    const st = m.status();
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(st);
+    const dur = st.durationSec > 0 ? st.durationSec + 's' : 'loop';
+    if (st.failed) {
+      const msg = String(st.error || 'unknown error').replace(/\\s+/g, ' ');
+      return 'OK\\nFAILED block=${STATE_BLOCK} title=' + st.title +
+        ' elapsed=' + st.elapsedSec + 's/' + dur +
+        ' error=' + msg;
+    }
+    const label = st.finished ? 'FINISHED' : (st.stopped ? 'STOPPED' : (st.paused ? 'PAUSED' : 'PLAYING'));
+    return 'OK\\n' + label +
+      ' block=${STATE_BLOCK} title=' + st.title +
+      ' elapsed=' + st.elapsedSec + 's/' + dur +
+      ' volume=' + st.volume;
+  }"
+
+  local escaped out raw value
+  escaped=$(json_escape "$js_fn")
+  local query_status=0
+  out=$(tern_browser_raw 10 "{\"op\":\"eval\",\"block\":${STATE_BLOCK},\"function\":\"${escaped}\"}" "$WINDOW_SET" "$WINDOW_KEY") || query_status=$?
+  if is_missing_block "$out"; then
+    clear_state
+    if [ "$JSON_OUT" -eq 1 ]; then
+      printf '%s\n' '{"ok":true,"playing":false,"stale":true}'
+    else
+      printf 'IDLE (previous block closed)\n'
+    fi
+    return 0
+  fi
+  [ "$query_status" -eq 0 ] ||
+    die "status query failed (exit $query_status): $out"
+
+  if [[ "$out" == *'"error":'* ]]; then
+    die "status query failed: $out"
+  fi
+
+  case "$out" in
+    '{"ok":{"value":"'*'"}}')
+      raw=${out#'{"ok":{"value":"'}
+      raw=${raw%'"}}'}
+      value=$(json_unescape "$raw")
+      ;;
+    *)
+      die "unexpected status response: $out"
+      ;;
+  esac
+
+  case "$value" in
+    $'OK\n'*)
+      local body=${value#$'OK\n'}
+      if [[ "$body" == *'"finished":true'* ]] || [[ "$body" == *'"failed":true'* ]] || [[ "$body" == *'"stopped":true'* ]] || [[ "$body" == FINISHED* ]] || [[ "$body" == FAILED* ]] || [[ "$body" == STOPPED* ]]; then
+        tern_browser_raw 8 "{\"op\":\"close\",\"block\":${STATE_BLOCK}}" "$WINDOW_SET" "$WINDOW_KEY" >/dev/null 2>&1 || true
+        clear_state
+      else
+        release_if_ui "$STATE_BLOCK" "$STATE_UI"
+      fi
+      printf '%s\n' "$body"
+      ;;
+    $'ERR\n'*)
+      die "${value#$'ERR\n'}"
+      ;;
+    *)
+      die "unexpected status payload: $value"
+      ;;
+  esac
+}
+
+cmd_pause_resume() {
+  local action=$1
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option for ${action}: $1" ;;
+    esac
+  done
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  load_state
+  [ -n "$STATE_BLOCK" ] || die "no active tern-music session"
+  if [ "$WINDOW_SET" -eq 0 ] && [ "$STATE_WINDOW_SET" -eq 1 ]; then
+    WINDOW_SET=1
+    WINDOW_KEY=$STATE_WINDOW_KEY
+  fi
+
+  local js_fn
+  js_fn="async () => {
+    const m = window.__ternMusic;
+    if (!m || !m.${action}) return 'ERR\\nno active player in block';
+    const res = await m.${action}();
+    if (!res.ok) return 'ERR\\n' + (res.error || '${action} failed');
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(res);
+    return 'OK\\n' + (res.paused ? 'PAUSED' : 'PLAYING') + ' block=${STATE_BLOCK} title=' + res.title;
+  }"
+  local out
+  out=$(eval_block_string "$STATE_BLOCK" 10 "$js_fn")
+  release_if_ui "$STATE_BLOCK" "$STATE_UI"
+  printf '%s\n' "$out"
+}
+
+cmd_seek() {
+  local raw="" has_pos=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option for seek: $1" ;;
+      *)
+        if [ "$has_pos" -eq 0 ]; then
+          raw=$1; has_pos=1; shift
+        else
+          die "unexpected argument for seek: $1"
+        fi
+        ;;
+    esac
+  done
+
+  [ "$has_pos" -eq 1 ] || die "seek requires a target time (e.g. 90 or 1:30)"
+  local target_sec
+  target_sec=$(parse_seek_seconds "$raw")
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  load_state
+  [ -n "$STATE_BLOCK" ] || die "no active tern-music session"
+  if [ "$WINDOW_SET" -eq 0 ] && [ "$STATE_WINDOW_SET" -eq 1 ]; then
+    WINDOW_SET=1
+    WINDOW_KEY=$STATE_WINDOW_KEY
+  fi
+
+  local js_fn
+  js_fn="async () => {
+    const m = window.__ternMusic;
+    if (!m || !m.seek) return 'ERR\\nno active player in block';
+    const res = await m.seek(${target_sec});
+    if (!res.ok) return 'ERR\\n' + (res.error || 'seek failed');
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(res);
+    return 'OK\\nSEEK block=${STATE_BLOCK} elapsed=' + res.elapsedSec + 's/' + res.durationSec + 's';
+  }"
+  local out
+  out=$(eval_block_string "$STATE_BLOCK" 10 "$js_fn")
+  release_if_ui "$STATE_BLOCK" "$STATE_UI"
+  printf '%s\n' "$out"
+}
+
+cmd_volume() {
+  local vol="" has_vol=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option for volume: $1" ;;
+      *)
+        if [ "$has_vol" -eq 0 ]; then
+          vol=$1; has_vol=1; shift
+        else
+          die "unexpected argument for volume: $1"
+        fi
+        ;;
+    esac
+  done
+
+  [ "$has_vol" -eq 1 ] || die "volume requires a value between 0.0 and 1.0"
+  is_number "$vol" || die "invalid volume: $vol"
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  load_state
+  [ -n "$STATE_BLOCK" ] || die "no active tern-music session"
+  if [ "$WINDOW_SET" -eq 0 ] && [ "$STATE_WINDOW_SET" -eq 1 ]; then
+    WINDOW_SET=1
+    WINDOW_KEY=$STATE_WINDOW_KEY
+  fi
+
+  local js_fn
+  js_fn="() => {
+    const v = ${vol};
+    if (!(v >= 0 && v <= 1)) return 'ERR\\nvolume must be between 0.0 and 1.0';
+    const m = window.__ternMusic;
+    if (!m || !m.setVolume) return 'ERR\\nno active player in block';
+    const res = m.setVolume(v);
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(res);
+    return 'OK\\nVOLUME block=${STATE_BLOCK} volume=' + res.volume;
+  }"
+  local out
+  out=$(eval_block_string "$STATE_BLOCK" 10 "$js_fn")
+  release_if_ui "$STATE_BLOCK" "$STATE_UI"
+  printf '%s\n' "$out"
+}
+
+AUDIO_HOST_JS='
+function createAudioHost(title, meta, sections, durationSec, volume, composeFn) {
+  let activeHost = null;
+  let replayLock = false;
+  const externalChangeHooks = [];
+  const externalReplayHooks = [];
+
+  function emitChange() {
+    for (const fn of externalChangeHooks) {
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  function buildFreshHost(vol) {
+    const h = createAudioHostInner(title, meta, sections, durationSec, vol, composeFn);
+    activeHost = h;
+    h.onChange(emitChange);
+    return h;
+  }
+
+  return {
+    get api() { return activeHost ? activeHost.api : null; },
+    get analyser() { return activeHost ? activeHost.analyser : null; },
+    onChange(fn) { if (typeof fn === "function") externalChangeHooks.push(fn); },
+    onReplay(fn) { if (typeof fn === "function") externalReplayHooks.push(fn); },
+    async startInitial() {
+      const h = buildFreshHost(volume);
+      await h.startInitial();
+    },
+    setVolume(v) {
+      volume = Math.max(0, Math.min(1, v));
+      return activeHost ? activeHost.setVolume(volume) : { ok: true, volume: Number(volume.toFixed(2)) };
+    },
+    async seek(targetSec) {
+      return activeHost ? activeHost.seek(targetSec) : { ok: false, error: "no active host" };
+    },
+    async pause() {
+      return activeHost ? activeHost.pause() : { ok: false, error: "no active host" };
+    },
+    async resume() {
+      return activeHost ? activeHost.resume() : { ok: false, error: "no active host" };
+    },
+    async togglePause() {
+      return activeHost ? activeHost.togglePause() : { ok: false, error: "no active host" };
+    },
+    async replay() {
+      if (replayLock) return { ok: true, title, paused: false };
+      replayLock = true;
+      try {
+        const prevSt = activeHost ? activeHost.status() : null;
+        const curVol = prevSt ? prevSt.volume : volume;
+        const curMeta = prevSt ? prevSt.meta : meta;
+        const curSections = prevSt ? prevSt.sections : sections;
+        if (activeHost && !prevSt.stopped && !prevSt.finished && !prevSt.failed) {
+          await activeHost.fadeOut(0.08);
+        }
+        meta = curMeta;
+        sections = curSections;
+        const next = buildFreshHost(curVol);
+        await next.startInitial();
+        for (const fn of externalReplayHooks) {
+          try { fn(); } catch (_) {}
+        }
+        emitChange();
+        return { ok: true, title, paused: false, elapsedSec: 0, durationSec };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      } finally {
+        replayLock = false;
+      }
+    },
+    async fadeOut(sec = 0.25) {
+      if (activeHost) await activeHost.fadeOut(sec);
+    },
+    status() {
+      return activeHost ? activeHost.status() : { ok: false, title, playing: false, stopped: true };
+    },
+  };
+}
+
+function createAudioHostInner(title, meta, sections, durationSec, volume, composeFn) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error("AudioContext unavailable");
+  const ctx = new AC();
+  let currentTitle = title;
+  let currentMeta = meta || "";
+  let currentSections = Array.isArray(sections) ? sections.filter(Boolean) : [];
+  let currentVol = volume;
+  let finished = false;
+  let stopped = false;
+  let loopError = null;
+  let outputConnects = 0;
+  let loopCount = 0;
+  let sceneGen = 0;
+  let seekOffsetSec = 0;
+  let epochRef = ctx.currentTime + 0.12;
+  let fadeScheduled = false;
+  let pendingSeekCompose = false;
+
+  const sceneTimers = [];
+  const sceneStopHooks = [];
+  const hostTimers = [];
+  const changeHooks = [];
+
+  function notify() {
+    for (const fn of changeHooks) {
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, ctx.currentTime);
+  master.gain.linearRampToValueAtTime(currentVol, ctx.currentTime + 1.2);
+
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -16;
+  comp.knee.value = 18;
+  comp.ratio.value = 3;
+  comp.attack.value = 0.02;
+  comp.release.value = 0.25;
+
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0.80;
+  analyser.minDecibels = -86;
+  analyser.maxDecibels = -18;
+
+  const masterDry = ctx.createGain();
+  masterDry.gain.value = 0.84;
+  const masterWet = ctx.createGain();
+  masterWet.gain.value = 0.50;
+
+  // 2.8s stereo hall reverb impulse response
+  const irLen = Math.floor(ctx.sampleRate * 2.8);
+  const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = irBuf.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < irLen; i++) {
+      const env = Math.pow(1 - i / irLen, 2.7);
+      const w = (Math.random() * 2 - 1) * env;
+      lp = lp * 0.72 + w * 0.28;
+      d[i] = lp * 0.65;
+    }
+  }
+  const convolver = ctx.createConvolver();
+  convolver.buffer = irBuf;
+
+  masterDry.connect(comp);
+  masterWet.connect(convolver);
+  convolver.connect(comp);
+  comp.connect(analyser);
+  comp.connect(master);
+  master.connect(ctx.destination);
+
+  // Per-generation scene buses allow click-free crossfading on seek.
+  const outputTargets = new Set([masterDry, masterWet, master, ctx.destination]);
+  let sceneDry = null;
+  let sceneWet = null;
+  let sceneMaster = null;
+  let sceneSources = new Set();
+
+  function createSceneBuses(fadeInSec) {
+    const oldDry = sceneDry;
+    const oldWet = sceneWet;
+    const oldMaster = sceneMaster;
+    const oldSources = sceneSources;
+    const now = ctx.currentTime;
+    if (oldDry && oldWet && oldMaster) {
+      [oldDry, oldWet, oldMaster].forEach(g => {
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(g.gain.value, now);
+        g.gain.linearRampToValueAtTime(0.0001, now + 0.045);
+      });
+      setTimeout(() => {
+        oldSources.forEach(src => {
+          try { src.stop(); } catch (_) {}
+          try { src.disconnect(); } catch (_) {}
+        });
+        oldSources.clear();
+        try { oldDry.disconnect(); } catch (_) {}
+        try { oldWet.disconnect(); } catch (_) {}
+        try { oldMaster.disconnect(); } catch (_) {}
+        outputTargets.delete(oldDry);
+        outputTargets.delete(oldWet);
+        outputTargets.delete(oldMaster);
+      }, 75);
+    }
+    const nextDry = ctx.createGain();
+    const nextWet = ctx.createGain();
+    const nextMaster = ctx.createGain();
+    if (fadeInSec > 0) {
+      [nextDry, nextWet, nextMaster].forEach(g => {
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(1.0, now + fadeInSec);
+      });
+    } else {
+      nextDry.gain.value = 1.0;
+      nextWet.gain.value = 1.0;
+      nextMaster.gain.value = 1.0;
+    }
+    nextDry.connect(masterDry);
+    nextWet.connect(masterWet);
+    nextMaster.connect(master);
+    sceneDry = nextDry;
+    sceneWet = nextWet;
+    sceneMaster = nextMaster;
+    sceneSources = new Set();
+    outputTargets.add(nextDry);
+    outputTargets.add(nextWet);
+    outputTargets.add(nextMaster);
+  }
+
+  createSceneBuses(0);
+
+  // Track connections routed into any host output sink and guard seeked source timing.
+  let restoreHooks = [];
+  const AudioNodeCtor = typeof AudioNode === "function" ? AudioNode : null;
+  const origConnect = AudioNodeCtor && AudioNodeCtor.prototype && AudioNodeCtor.prototype.connect;
+  if (typeof origConnect === "function") {
+    AudioNodeCtor.prototype.connect = function(...args) {
+      if (this && this.context === ctx && outputTargets.has(args[0])) {
+        outputConnects++;
+      }
+      return origConnect.apply(this, args);
+    };
+    restoreHooks.push(() => {
+      if (AudioNodeCtor.prototype.connect !== origConnect) {
+        AudioNodeCtor.prototype.connect = origConnect;
+      }
+    });
+  }
+
+  // Clamp negative AudioParam schedule times (e.g. when startEpoch < 0 after seeking forward).
+  const AudioParamCtor = typeof AudioParam === "function" ? AudioParam : null;
+  if (AudioParamCtor && AudioParamCtor.prototype) {
+    const paramMethods = [
+      ["setValueAtTime", 1],
+      ["linearRampToValueAtTime", 1],
+      ["exponentialRampToValueAtTime", 1],
+      ["setTargetAtTime", 1],
+      ["cancelScheduledValues", 0],
+    ];
+    for (const [name, timeIdx] of paramMethods) {
+      const orig = AudioParamCtor.prototype[name];
+      if (typeof orig !== "function") continue;
+      AudioParamCtor.prototype[name] = function(...args) {
+        if (typeof args[timeIdx] === "number" && args[timeIdx] < 0) {
+          args[timeIdx] = 0;
+        }
+        return orig.apply(this, args);
+      };
+      restoreHooks.push(() => {
+        if (AudioParamCtor.prototype[name] !== orig) {
+          AudioParamCtor.prototype[name] = orig;
+        }
+      });
+    }
+  }
+
+  // Track all oscillators and buffer sources per scene and drop past-timestamp notes after seek.
+  let activeStartAnchor = epochRef;
+  let activeCutoff = epochRef - 0.025;
+  function wrapSourceFactory(methodName) {
+    const origFactory = ctx[methodName];
+    if (typeof origFactory !== "function") return;
+    ctx[methodName] = function(...args) {
+      const node = origFactory.apply(this, args);
+      const genAtCreate = sceneGen;
+      const bucket = sceneSources;
+      const origStart = typeof node.start === "function" ? node.start.bind(node) : null;
+      const origStop = typeof node.stop === "function" ? node.stop.bind(node) : null;
+      let skipped = false;
+      if (origStart) {
+        node.start = function(when, ...rest) {
+          if (stopped || genAtCreate !== sceneGen) {
+            skipped = true;
+            return;
+          }
+          if (typeof when === "number") {
+            const isLooping = Boolean(node.loop);
+            const isStartAnchored = Math.abs(when - activeStartAnchor) < 0.003;
+            if (!isLooping && when !== 0) {
+              if (isStartAnchored && when < activeCutoff) {
+                when = Math.max(ctx.currentTime, epochRef);
+              } else if (when < activeCutoff) {
+                // Past note from before the seek target: skip cleanly instead of piling up at now.
+                skipped = true;
+                return;
+              }
+            } else if (when < 0) {
+              when = 0;
+            }
+          }
+          bucket.add(node);
+          if (typeof node.addEventListener === "function") {
+            node.addEventListener("ended", () => bucket.delete(node), { once: true });
+          }
+          return origStart(when, ...rest);
+        };
+      }
+      if (origStop) {
+        node.stop = function(when) {
+          if (skipped) return;
+          if (typeof when === "number" && when < 0) when = 0;
+          return origStop(when);
+        };
+      }
+      return node;
+    };
+  }
+  wrapSourceFactory("createOscillator");
+  wrapSourceFactory("createBufferSource");
+
+  // 5s stereo pink-noise buffer for rain, wind, vinyl, or brushed percussion
+  const noiseLen = ctx.sampleRate * 5;
+  const noiseBuf = ctx.createBuffer(2, noiseLen, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const out = noiseBuf.getChannelData(ch);
+    let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0;
+    for (let i = 0; i < noiseLen; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99886*b0 + w*0.0555179;
+      b1 = 0.99332*b1 + w*0.0750759;
+      b2 = 0.96900*b2 + w*0.1538520;
+      b3 = 0.86650*b3 + w*0.3104856;
+      b4 = 0.55000*b4 + w*0.5329522;
+      b5 = -0.7616*b5 - w*0.0168980;
+      out[i] = (b0+b1+b2+b3+b4+b5+b6 + w*0.5362) * 0.036;
+      b6 = w * 0.115926;
+    }
+  }
+
+  function currentPositionSec() {
+    if (finished) return durationSec;
+    const raw = seekOffsetSec + Math.max(0, ctx.currentTime - epochRef);
+    return durationSec > 0 ? Math.min(durationSec, raw) : raw;
+  }
+
+  function clearSceneHooks() {
+    while (sceneTimers.length) clearInterval(sceneTimers.pop());
+    while (sceneStopHooks.length) {
+      const fn = sceneStopHooks.pop();
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  function cleanupAll() {
+    clearSceneHooks();
+    sceneSources.forEach(src => {
+      try { src.stop(); } catch (_) {}
+      try { src.disconnect(); } catch (_) {}
+    });
+    sceneSources.clear();
+    while (hostTimers.length) clearInterval(hostTimers.pop());
+    while (restoreHooks.length) {
+      const fn = restoreHooks.pop();
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  function failLoop(err) {
+    if (loopError) return;
+    loopError = err && err.message ? err.message : String(err);
+    stopped = true;
+    cleanupAll();
+    ctx.close().catch(() => {});
+    notify();
+  }
+
+  function finishCheck() {
+    if (stopped || durationSec <= 0 || ctx.state !== "running") return;
+    const pos = currentPositionSec();
+    const remaining = durationSec - pos;
+    if (!fadeScheduled && remaining <= 4.0) {
+      fadeScheduled = true;
+      const now = ctx.currentTime;
+      const endAt = now + Math.max(0.05, remaining);
+      const fadeStart = Math.max(now + 0.05, endAt - 3.0);
+      master.gain.cancelScheduledValues(fadeStart);
+      master.gain.setValueAtTime(currentVol, fadeStart);
+      master.gain.linearRampToValueAtTime(0.0001, endAt);
+    }
+    if (remaining <= -0.35 || pos >= durationSec) {
+      if (ctx.currentTime >= epochRef + (durationSec - seekOffsetSec) + 0.35) {
+        finished = true;
+        stopped = true;
+        cleanupAll();
+        ctx.close().catch(() => {});
+        notify();
+      }
+    }
+  }
+
+  if (durationSec > 0) {
+    hostTimers.push(setInterval(finishCheck, 300));
+  }
+
+  function makeApi(gen, offsetSec, startAnchor) {
+    const endAnchor = durationSec > 0 ? startAnchor + durationSec : Infinity;
+    const myDry = sceneDry;
+    const myWet = sceneWet;
+    const myMaster = sceneMaster;
+    return {
+      ctx,
+      dry: myDry,
+      wet: myWet,
+      master: myMaster,
+      analyser,
+      noiseBuf,
+      seekOffset: offsetSec,
+      startEpoch: startAnchor,
+      endEpoch: endAnchor,
+      durationSec,
+      position: currentPositionSec,
+      midi: m => 440 * Math.pow(2, (m - 69) / 12),
+      isStopped: () => stopped || gen !== sceneGen,
+      setMeta(text) {
+        currentMeta = String(text || "");
+        notify();
+      },
+      setSections(list) {
+        if (Array.isArray(list)) {
+          currentSections = list.map(s => String(s).trim()).filter(Boolean);
+          notify();
+        }
+      },
+      connect(node, pan = 0, wetRatio = 0.6) {
+        if (restoreHooks.length === 0) outputConnects++;
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+        node.connect(panner);
+        panner.connect(myDry);
+        if (wetRatio > 0) {
+          const ws = ctx.createGain();
+          ws.gain.value = wetRatio;
+          panner.connect(ws);
+          ws.connect(myWet);
+        }
+        return panner;
+      },
+      loop(fn, ms = 500) {
+        if (typeof fn !== "function") throw new TypeError("api.loop requires a function");
+        loopCount++;
+        let id = null;
+        const runTick = (rethrowSync) => {
+          if (stopped || gen !== sceneGen || ctx.state === "suspended") return;
+          try {
+            const res = fn();
+            if (res && typeof res.then === "function") {
+              res.catch(failLoop);
+            }
+          } catch (e) {
+            failLoop(e);
+            if (rethrowSync) throw e;
+          }
+        };
+        runTick(true);
+        if (!stopped && gen === sceneGen) {
+          id = setInterval(() => runTick(false), ms);
+          sceneTimers.push(id);
+        }
+        return id;
+      },
+      onStop(fn) {
+        if (typeof fn === "function") sceneStopHooks.push(fn);
+      },
+    };
+  }
+
+  async function launchAt(offsetSec, crossfade) {
+    sceneGen++;
+    const gen = sceneGen;
+    clearSceneHooks();
+    createSceneBuses(crossfade ? 0.05 : 0);
+    seekOffsetSec = offsetSec;
+    epochRef = ctx.currentTime + (crossfade ? 0.06 : 0.12);
+    const startAnchor = epochRef - seekOffsetSec;
+    activeStartAnchor = startAnchor;
+    activeCutoff = epochRef - 0.025;
+    fadeScheduled = false;
+    if (crossfade && ctx.state === "running") {
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(Math.max(0.0001, currentVol), now);
+    }
+    const api = makeApi(gen, offsetSec, startAnchor);
+    controller.api = api;
+    await composeFn(api);
+  }
+
+  const controller = {
+    api: null,
+    analyser,
+    onChange(fn) {
+      if (typeof fn === "function") changeHooks.push(fn);
+    },
+    async startInitial() {
+      await ctx.resume();
+      if (ctx.state !== "running") {
+        throw new Error("AudioContext state is " + ctx.state);
+      }
+      await launchAt(0, false);
+    },
+    setVolume(v) {
+      currentVol = Math.max(0, Math.min(1, v));
+      if (ctx.state !== "closed") {
+        const now = ctx.currentTime;
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(master.gain.value, now);
+        master.gain.linearRampToValueAtTime(Math.max(0.0001, currentVol), now + 0.15);
+      }
+      notify();
+      return { ok: true, volume: Number(currentVol.toFixed(2)) };
+    },
+    async seek(targetSec) {
+      if (durationSec <= 0) {
+        return { ok: false, error: "seek is unavailable in continuous loop mode" };
+      }
+      if (stopped || finished || ctx.state === "closed") {
+        return { ok: false, error: "playback already ended" };
+      }
+      const clamped = Math.max(0, Math.min(Math.max(0, durationSec - 1), Number(targetSec) || 0));
+      if (ctx.state === "suspended") {
+        sceneGen++;
+        clearSceneHooks();
+        createSceneBuses(0);
+        seekOffsetSec = clamped;
+        epochRef = ctx.currentTime;
+        fadeScheduled = false;
+        pendingSeekCompose = true;
+        notify();
+        return { ok: true, elapsedSec: Number(clamped.toFixed(1)), durationSec, paused: true };
+      }
+      pendingSeekCompose = false;
+      await launchAt(clamped, true);
+      notify();
+      return { ok: true, elapsedSec: Number(clamped.toFixed(1)), durationSec, paused: false };
+    },
+    async pause() {
+      if (stopped || finished || ctx.state === "closed") {
+        return { ok: false, error: "playback already ended" };
+      }
+      if (ctx.state === "running") await ctx.suspend();
+      notify();
+      return { ok: true, title: currentTitle, paused: true };
+    },
+    async resume() {
+      if (stopped || finished || ctx.state === "closed") {
+        return { ok: false, error: "playback already ended" };
+      }
+      if (ctx.state === "suspended") await ctx.resume();
+      if (pendingSeekCompose) {
+        pendingSeekCompose = false;
+        await launchAt(seekOffsetSec, true);
+      }
+      notify();
+      return { ok: true, title: currentTitle, paused: false };
+    },
+    async togglePause() {
+      return ctx.state === "suspended" ? this.resume() : this.pause();
+    },
+    async fadeOut(sec = 0.25) {
+      stopped = true;
+      if (ctx.state === "running") {
+        const now = ctx.currentTime;
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(master.gain.value, now);
+        master.gain.linearRampToValueAtTime(0.0001, now + sec);
+        await new Promise(r => setTimeout(r, Math.ceil((sec + 0.05) * 1000)));
+      }
+      cleanupAll();
+      await ctx.close().catch(() => {});
+      notify();
+    },
+    status() {
+      const elapsed = currentPositionSec();
+      const paused = !finished && !stopped && !loopError && ctx.state === "suspended";
+      return {
+        ok: !loopError,
+        title: currentTitle,
+        meta: currentMeta,
+        sections: currentSections,
+        playing: !finished && !stopped && !loopError && ctx.state === "running",
+        paused,
+        stopped,
+        finished,
+        failed: Boolean(loopError),
+        error: loopError,
+        elapsedSec: Number(elapsed.toFixed(1)),
+        durationSec,
+        volume: Number(currentVol.toFixed(2)),
+        sampleRate: ctx.sampleRate,
+        audioConnects: outputConnects,
+        loopCount,
+      };
+    },
+  };
+
+  return controller;
+}
+'
+
+PLAYER_UI_JS='
+function mountPlayerUI(ctrl) {
+  const st0 = ctrl.status();
+  document.title = st0.title + " · Tern Music";
+  document.head.innerHTML = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+    :root {
+      --bg: #141413;
+      --rail: #1A1A18;
+      --divider: #282825;
+      --ink: #EAE8E1;
+      --muted: #98968E;
+      --dim: #73716A;
+      --bar-played: #B8B5AC;
+      --bar-future: #353430;
+      --signal: #E86F3A;
+      --btn-border: #3B3A35;
+      --btn-hover: #262623;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .shell {
+      width: 100%; height: 100%;
+      display: flex; flex-direction: column;
+      justify-content: space-between;
+      background: var(--bg);
+    }
+    .header {
+      padding: clamp(14px, 5.2vh, 46px) clamp(18px, 4.8vw, 60px) clamp(8px, 2vh, 18px);
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: clamp(12px, 3vw, 36px);
+      flex-shrink: 0;
+    }
+    .id { min-width: 0; }
+    .title {
+      font-size: clamp(16px, 4.4vw, 56px);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      line-height: 1.15;
+    }
+    .meta {
+      margin-top: clamp(4px, 1.4vh, 12px);
+      font-size: clamp(11px, 2.3vw, 29px);
+      color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+    }
+    .clock {
+      text-align: right; flex-shrink: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .clock-row {
+      display: inline-flex; align-items: center; gap: clamp(8px, 1.6vw, 20px);
+      line-height: 1.1;
+    }
+    .dot {
+      width: clamp(7px, 1.4vw, 18px);
+      height: clamp(7px, 1.4vw, 18px);
+      border-radius: 50%;
+      background: var(--signal);
+      transition: background 180ms ease;
+    }
+    .dot.muted { background: var(--dim); }
+    .elapsed {
+      font-size: clamp(18px, 4.8vw, 62px);
+      font-weight: 600; color: var(--ink);
+      letter-spacing: -0.02em;
+    }
+    .total {
+      margin-top: clamp(4px, 1.2vh, 10px);
+      font-size: clamp(11px, 2.3vw, 29px);
+      color: var(--muted);
+    }
+    .stage {
+      flex: 1 1 auto;
+      min-height: 90px;
+      padding: clamp(6px, 2vh, 18px) clamp(18px, 4.8vw, 60px) clamp(10px, 2.8vh, 24px);
+      display: flex; flex-direction: column; justify-content: center;
+      gap: clamp(10px, 2.4vh, 22px);
+    }
+    .wave-wrap {
+      position: relative;
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 60px;
+    }
+    canvas {
+      display: block; width: 100%; height: 100%;
+    }
+    .scrub-area {
+      flex-shrink: 0;
+      display: flex; flex-direction: column;
+      gap: clamp(6px, 1.4vh, 12px);
+    }
+    .scrub-track-hit {
+      position: relative;
+      width: 100%;
+      height: clamp(22px, 5.2vh, 42px);
+      display: flex; align-items: center;
+      touch-action: none;
+    }
+    .scrub-track-hit.seekable { cursor: pointer; }
+    .scrub-track-hit.dragging { cursor: ew-resize; }
+    .scrub-rail {
+      position: relative;
+      width: 100%;
+      height: clamp(4px, 1.1vh, 9px);
+      border-radius: 999px;
+      background: #2C2C28;
+    }
+    .scrub-fill {
+      position: absolute; left: 0; top: 0; bottom: 0;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--signal);
+    }
+    .scrub-thumb {
+      position: absolute; top: 50%; left: 0%;
+      width: clamp(14px, 3.8vh, 30px);
+      height: clamp(14px, 3.8vh, 30px);
+      border-radius: 50%;
+      background: var(--ink);
+      border: clamp(2px, 0.45vh, 4px) solid var(--bg);
+      transform: translate(-50%, -50%);
+      transition: transform 120ms ease;
+      pointer-events: none;
+    }
+    .scrub-track-hit.seekable:hover .scrub-thumb,
+    .scrub-track-hit.dragging .scrub-thumb {
+      transform: translate(-50%, -50%) scale(1.18);
+    }
+    .scrub-track-hit:not(.seekable) .scrub-thumb { display: none; }
+    .sections {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: clamp(8px, 1.5vw, 20px);
+      font-size: clamp(11px, 2.2vw, 27px);
+      color: var(--dim);
+      min-height: 1.2em;
+      flex-shrink: 0;
+    }
+    .sections:empty { display: none; }
+    .sections span {
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      transition: color 180ms ease;
+    }
+    .sections.seekable span { cursor: pointer; }
+    .sections.seekable span:hover { color: var(--ink); }
+    .sections span.active { color: var(--ink); font-weight: 600; }
+    .rail {
+      flex-shrink: 0;
+      background: var(--rail);
+      border-top: clamp(1px, 0.25vh, 2px) solid var(--divider);
+      padding: clamp(12px, 3.8vh, 34px) clamp(18px, 4.8vw, 60px);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: clamp(12px, 3vw, 40px);
+    }
+    .transport {
+      display: flex; align-items: center;
+      gap: clamp(8px, 1.4vw, 18px);
+      flex-shrink: 0;
+    }
+    button {
+      height: clamp(44px, 14vh, 108px);
+      border-radius: clamp(10px, 2.8vh, 22px);
+      font-family: inherit;
+      font-size: clamp(14px, 2.8vw, 35px);
+      display: inline-flex; align-items: center; justify-content: center;
+      gap: clamp(7px, 1.3vw, 16px);
+      cursor: pointer;
+      transition: background 150ms ease, border-color 150ms ease, opacity 150ms ease, transform 80ms ease;
+    }
+    button svg {
+      width: 0.9em; height: 0.9em; flex-shrink: 0;
+    }
+    button:focus-visible {
+      outline: 3px solid var(--signal);
+      outline-offset: 3px;
+    }
+    button:active:not(:disabled) { transform: scale(0.98); }
+    button:disabled { opacity: 0.38; cursor: default; }
+    .btn-primary {
+      min-width: clamp(88px, 16.5vw, 208px);
+      padding: 0 clamp(14px, 2.5vw, 32px);
+      background: var(--ink); color: var(--bg);
+      border: 2px solid transparent; font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #F5F3ED; }
+    .btn-secondary {
+      min-width: clamp(78px, 14.5vw, 184px);
+      padding: 0 clamp(12px, 2.2vw, 28px);
+      background: transparent; color: #C8C5BC;
+      border: clamp(1.5px, 0.3vh, 2.5px) solid var(--btn-border); font-weight: 500;
+    }
+    .btn-secondary:hover:not(:disabled) { background: var(--btn-hover); color: var(--ink); }
+    .gain {
+      display: flex; align-items: center;
+      gap: clamp(8px, 1.6vw, 20px);
+      flex: 1 1 auto;
+      max-width: clamp(170px, 40vw, 490px);
+      min-width: 110px;
+      justify-content: flex-end;
+    }
+    .btn-mute {
+      width: clamp(42px, 12.5vh, 96px);
+      height: clamp(42px, 12.5vh, 96px);
+      padding: 0;
+      border-radius: clamp(10px, 2.4vh, 20px);
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      font-size: clamp(18px, 3.8vw, 46px);
+      flex-shrink: 0;
+    }
+    .btn-mute svg { width: 0.9em; height: 0.9em; }
+    .btn-mute:hover:not(:disabled) { background: var(--btn-hover); color: var(--ink); }
+    .slider-wrap {
+      position: relative; flex: 1 1 auto;
+      height: clamp(32px, 8vh, 64px);
+      display: flex; align-items: center;
+    }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none;
+      width: 100%;
+      height: clamp(4px, 1.2vh, 10px);
+      border-radius: 999px;
+      background: #2E2E2A; outline: none; margin: 0; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: clamp(16px, 4.4vh, 36px);
+      height: clamp(16px, 4.4vh, 36px);
+      border-radius: 50%;
+      background: var(--ink);
+      border: clamp(2px, 0.5vh, 4px) solid var(--bg);
+      cursor: pointer;
+    }
+    input[type="range"]:focus-visible {
+      outline: 3px solid var(--signal); outline-offset: 6px;
+    }
+    .vol-val {
+      width: clamp(38px, 8vw, 102px);
+      text-align: right; flex-shrink: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: clamp(12px, 2.4vw, 30px);
+      color: #C8C5BC;
+    }
+  </style>`;
+
+  document.body.innerHTML = `
+    <div class="shell">
+      <div class="header">
+        <div class="id">
+          <div id="title" class="title"></div>
+          <div id="meta" class="meta"></div>
+        </div>
+        <div class="clock">
+          <div class="clock-row">
+            <span id="dot" class="dot"></span>
+            <span id="elapsed" class="elapsed">00:00</span>
+          </div>
+          <div id="total" class="total"></div>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="wave-wrap"><canvas id="wave"></canvas></div>
+        <div id="scrubArea" class="scrub-area">
+          <div id="scrubHit" class="scrub-track-hit" role="slider" aria-label="播放进度">
+            <div class="scrub-rail">
+              <div id="scrubFill" class="scrub-fill"></div>
+              <div id="scrubThumb" class="scrub-thumb"></div>
+            </div>
+          </div>
+          <div id="sections" class="sections"></div>
+        </div>
+      </div>
+
+      <div class="rail">
+        <div class="transport">
+          <button id="toggleBtn" class="btn-primary" type="button" aria-label="暂停或继续"></button>
+          <button id="replayBtn" class="btn-secondary" type="button" aria-label="重新播放">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8 A4.8 4.8 0 1 0 4.6 4.6"/><path d="M2.5 2.5 V5.5 H5.5"/></svg>
+            <span>重播</span>
+          </button>
+          <button id="stopBtn" class="btn-secondary" type="button" aria-label="停止">
+            <svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.2" y="1.2" width="7.6" height="7.6" rx="1.5" fill="currentColor"/></svg>
+            <span>停止</span>
+          </button>
+        </div>
+        <div class="gain">
+          <button id="muteBtn" class="btn-mute" type="button" aria-label="静音切换"></button>
+          <div class="slider-wrap">
+            <input id="volSlider" type="range" min="0" max="100" step="1" aria-label="音量"/>
+          </div>
+          <span id="volVal" class="vol-val">85%</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const ICON_PAUSE = `<svg viewBox="0 0 10 12" aria-hidden="true"><rect x="1.2" y="1" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="6.2" y="1" width="2.6" height="10" rx="1" fill="currentColor"/></svg><span>暂停</span>`;
+  const ICON_PLAY = `<svg viewBox="0 0 10 12" aria-hidden="true"><path d="M1.6 1.2 L9.2 6 L1.6 10.8 Z" fill="currentColor"/></svg><span>继续</span>`;
+  const ICON_VOL = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6 H5 L9 3 V13 L5 10 H2 Z"/><path d="M11.3 5.5 Q13.3 8 11.3 10.5"/><path d="M13.2 3.8 Q15.8 8 13.2 12.2"/></svg>`;
+  const ICON_MUTE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6 H5 L9 3 V13 L5 10 H2 Z"/><path d="M11.5 6 L15 10"/><path d="M15 6 L11.5 10"/></svg>`;
+
+  const titleEl = document.getElementById("title");
+  const metaEl = document.getElementById("meta");
+  const dotEl = document.getElementById("dot");
+  const elapsedEl = document.getElementById("elapsed");
+  const totalEl = document.getElementById("total");
+  const scrubArea = document.getElementById("scrubArea");
+  const scrubHit = document.getElementById("scrubHit");
+  const scrubFill = document.getElementById("scrubFill");
+  const scrubThumb = document.getElementById("scrubThumb");
+  const sectionsEl = document.getElementById("sections");
+  const toggleBtn = document.getElementById("toggleBtn");
+  const replayBtn = document.getElementById("replayBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const muteBtn = document.getElementById("muteBtn");
+  const volSlider = document.getElementById("volSlider");
+  const volVal = document.getElementById("volVal");
+  const canvas = document.getElementById("wave");
+  const c2d = canvas.getContext("2d");
+
+  const BARS = 56;
+  const levels = new Float32Array(BARS);
+  const peaks = new Float32Array(BARS);
+  let freqData = new Uint8Array(ctrl.analyser.frequencyBinCount);
+  let lastVolumeBeforeMute = st0.volume || 0.85;
+  let lastSectionsKey = "";
+  let dragging = false;
+  let dragRatio = 0;
+  let drawActive = false;
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+  }
+
+  function updateSliderStyle(pct) {
+    volSlider.style.background = `linear-gradient(to right, #E86F3A 0%, #E86F3A ${pct}%, #2E2E2A ${pct}%, #2E2E2A 100%)`;
+  }
+
+  function ratioFromClientX(clientX) {
+    const rect = scrubHit.getBoundingClientRect();
+    if (!rect.width) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }
+
+  function syncUI() {
+    const st = ctrl.status();
+    titleEl.textContent = st.title;
+    const khz = (st.sampleRate / 1000).toFixed(st.sampleRate % 1000 === 0 ? 0 : 1) + " kHz";
+    metaEl.textContent = st.meta ? (st.meta + " · " + khz) : khz;
+
+    const ended = st.finished || st.stopped || st.failed;
+    const canSeek = !ended && st.durationSec > 0;
+    scrubArea.style.display = st.durationSec > 0 ? "" : "none";
+    scrubHit.classList.toggle("seekable", canSeek);
+    scrubHit.classList.toggle("dragging", dragging);
+    sectionsEl.classList.toggle("seekable", canSeek);
+
+    const liveRatio = st.durationSec > 0 ? Math.max(0, Math.min(1, st.elapsedSec / st.durationSec)) : 0;
+    const ratio = dragging ? dragRatio : liveRatio;
+    const shownSec = st.durationSec > 0 ? ratio * st.durationSec : st.elapsedSec;
+    const pctPos = (ratio * 100).toFixed(2) + "%";
+    scrubFill.style.width = pctPos;
+    scrubThumb.style.left = pctPos;
+
+    dotEl.classList.toggle("muted", !st.playing);
+    elapsedEl.textContent = fmtTime(shownSec);
+    if (st.failed) {
+      totalEl.textContent = "错误";
+    } else if (st.finished) {
+      totalEl.textContent = "已结束";
+    } else if (st.stopped) {
+      totalEl.textContent = "已停止";
+    } else if (st.paused) {
+      totalEl.textContent = "已暂停";
+    } else {
+      totalEl.textContent = st.durationSec > 0 ? ("/ " + fmtTime(st.durationSec)) : "/ 循环";
+    }
+
+    toggleBtn.innerHTML = st.paused ? ICON_PLAY : ICON_PAUSE;
+    toggleBtn.disabled = ended;
+    stopBtn.disabled = ended;
+    muteBtn.disabled = ended;
+    volSlider.disabled = ended;
+
+    const pct = Math.round(st.volume * 100);
+    if (document.activeElement !== volSlider) volSlider.value = String(pct);
+    volVal.textContent = pct + "%";
+    updateSliderStyle(pct);
+    muteBtn.innerHTML = pct === 0 ? ICON_MUTE : ICON_VOL;
+
+    const secKey = st.sections.join("|");
+    if (secKey !== lastSectionsKey) {
+      lastSectionsKey = secKey;
+      sectionsEl.innerHTML = "";
+      st.sections.forEach((name, idx) => {
+        const sp = document.createElement("span");
+        sp.textContent = name;
+        sp.addEventListener("click", () => {
+          const cur = ctrl.status();
+          if (!cur.durationSec || cur.finished || cur.stopped || cur.failed) return;
+          const target = (idx / st.sections.length) * cur.durationSec;
+          ctrl.seek(target);
+        });
+        sectionsEl.appendChild(sp);
+      });
+    }
+    if (st.sections.length && st.durationSec > 0) {
+      const clamped = Math.min(0.9999, Math.max(0, ratio));
+      const activeIdx = Math.floor(clamped * st.sections.length);
+      Array.from(sectionsEl.children).forEach((el, i) => {
+        el.classList.toggle("active", !ended && i === activeIdx);
+      });
+    }
+  }
+
+  function updateSpectrum(st) {
+    const active = st.playing && st.volume > 0.001 && ctrl.analyser;
+    if (active) {
+      if (freqData.length !== ctrl.analyser.frequencyBinCount) {
+        freqData = new Uint8Array(ctrl.analyser.frequencyBinCount);
+      }
+      ctrl.analyser.getByteFrequencyData(freqData);
+    }
+    const maxBin = Math.min(freqData.length - 1, 210);
+    const minBin = 1;
+    const gainScale = active ? Math.max(0.45, st.volume) : 0;
+
+    for (let i = 0; i < BARS; i++) {
+      let target = 0;
+      if (active) {
+        const f0 = i / BARS;
+        const f1 = (i + 1) / BARS;
+        const b0 = Math.floor(minBin * Math.pow(maxBin / minBin, f0));
+        const b1 = Math.max(b0 + 1, Math.floor(minBin * Math.pow(maxBin / minBin, f1)));
+        let sum = 0;
+        let peak = 0;
+        for (let b = b0; b < b1 && b <= maxBin; b++) {
+          const v = freqData[b] / 255;
+          sum += v;
+          if (v > peak) peak = v;
+        }
+        const avg = sum / Math.max(1, b1 - b0);
+        // Blend bin average and peak with subtle high-frequency tilt for musical balance.
+        const tilt = 0.85 + 0.35 * f0;
+        target = Math.min(1, (avg * 0.55 + peak * 0.45) * tilt * gainScale);
+      }
+      if (target > levels[i]) {
+        levels[i] += (target - levels[i]) * 0.42;
+      } else {
+        levels[i] *= 0.86;
+      }
+      if (levels[i] > peaks[i]) {
+        peaks[i] = levels[i];
+      } else {
+        peaks[i] = Math.max(levels[i], peaks[i] - 0.009);
+      }
+    }
+  }
+
+  function ensureDrawLoop() {
+    if (drawActive) return;
+    drawActive = true;
+    requestAnimationFrame(draw);
+  }
+
+  function draw() {
+    const st = ctrl.status();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || 1000;
+    const h = canvas.clientHeight || 240;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c2d.clearRect(0, 0, w, h);
+
+    updateSpectrum(st);
+
+    const midY = h / 2;
+    const padY = Math.max(8, h * 0.07);
+    const maxHalf = Math.max(12, midY - padY);
+    const step = w / BARS;
+    const barW = Math.max(3, Math.min(10, step * 0.48));
+    const capH = Math.max(2, barW * 0.45);
+
+    // Subtle center zero-axis
+    const axisH = Math.max(1, h * 0.006);
+    c2d.fillStyle = "#242421";
+    c2d.fillRect(0, midY - axisH / 2, w, axisH);
+
+    for (let i = 0; i < BARS; i++) {
+      const x = i * step + (step - barW) / 2;
+      const lvl = levels[i];
+      const pk = peaks[i];
+      const half = Math.max(barW * 0.55, lvl * maxHalf);
+      c2d.fillStyle = lvl > 0.04 ? "#C8C5BC" : "#353430";
+      c2d.beginPath();
+      c2d.roundRect(x, midY - half, barW, half * 2, barW / 2);
+      c2d.fill();
+
+      // Studio peak-hold caps in signal vermilion when bar has live energy
+      if (pk > 0.14) {
+        const pkHalf = Math.max(half + capH * 1.4, pk * maxHalf);
+        c2d.fillStyle = "#E86F3A";
+        c2d.beginPath();
+        c2d.roundRect(x, midY - pkHalf - capH, barW, capH, capH / 2);
+        c2d.roundRect(x, midY + pkHalf, barW, capH, capH / 2);
+        c2d.fill();
+      }
+    }
+
+    syncUI();
+    if (!st.finished && !st.stopped && !st.failed) {
+      requestAnimationFrame(draw);
+    } else {
+      drawActive = false;
+    }
+  }
+
+  // Draggable / clickable timeline scrubbing
+  scrubHit.addEventListener("pointerdown", e => {
+    const st = ctrl.status();
+    if (!st.durationSec || st.finished || st.stopped || st.failed) return;
+    dragging = true;
+    dragRatio = ratioFromClientX(e.clientX);
+    if (scrubHit.setPointerCapture) scrubHit.setPointerCapture(e.pointerId);
+    syncUI();
+  });
+  scrubHit.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    dragRatio = ratioFromClientX(e.clientX);
+    syncUI();
+  });
+  const finishDrag = e => {
+    if (!dragging) return;
+    dragging = false;
+    if (scrubHit.releasePointerCapture && e.pointerId != null) {
+      try { scrubHit.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    const st = ctrl.status();
+    if (st.durationSec > 0 && !st.finished && !st.stopped && !st.failed) {
+      ctrl.seek(dragRatio * st.durationSec);
+    }
+    syncUI();
+  };
+  scrubHit.addEventListener("pointerup", finishDrag);
+  scrubHit.addEventListener("pointercancel", () => { dragging = false; syncUI(); });
+
+  toggleBtn.addEventListener("click", () => ctrl.togglePause());
+  replayBtn.addEventListener("click", () => ctrl.replay());
+  stopBtn.addEventListener("click", () => ctrl.fadeOut(0.25));
+  muteBtn.addEventListener("click", () => {
+    const cur = ctrl.status().volume;
+    if (cur > 0.001) {
+      lastVolumeBeforeMute = cur;
+      ctrl.setVolume(0);
+    } else {
+      ctrl.setVolume(lastVolumeBeforeMute || 0.85);
+    }
+  });
+  volSlider.addEventListener("input", () => {
+    const v = Number(volSlider.value) / 100;
+    if (v > 0) lastVolumeBeforeMute = v;
+    ctrl.setVolume(v);
+  });
+  window.addEventListener("keydown", e => {
+    if (e.code === "Space") { e.preventDefault(); ctrl.togglePause(); }
+    else if (e.key === "r" || e.key === "R") { e.preventDefault(); ctrl.replay(); }
+    else if (e.key === "m" || e.key === "M") { muteBtn.click(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); ctrl.setVolume(Math.min(1, ctrl.status().volume + 0.05)); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); ctrl.setVolume(Math.max(0, ctrl.status().volume - 0.05)); }
+    else if (e.key === "ArrowLeft") {
+      const st = ctrl.status();
+      if (st.durationSec > 0) { e.preventDefault(); ctrl.seek(st.elapsedSec - 10); }
+    } else if (e.key === "ArrowRight") {
+      const st = ctrl.status();
+      if (st.durationSec > 0) { e.preventDefault(); ctrl.seek(st.elapsedSec + 10); }
+    } else if (e.key === "Escape") { ctrl.fadeOut(0.25); }
+  });
+
+  ctrl.onReplay(() => {
+    levels.fill(0);
+    peaks.fill(0);
+    dragging = false;
+    syncUI();
+    ensureDrawLoop();
+  });
+  ctrl.onChange(syncUI);
+  syncUI();
+  ensureDrawLoop();
+}
+'
+
+cmd_play() {
+  local source="" has_source=0 title="custom" meta="" sections="" minutes="5" volume="0.85"
+  local ui_mode=1 how="pip"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --title) [ "$#" -ge 2 ] || die "--title requires a value"; title=$2; shift 2 ;;
+      --meta) [ "$#" -ge 2 ] || die "--meta requires a value"; meta=$2; shift 2 ;;
+      --sections) [ "$#" -ge 2 ] || die "--sections requires a value"; sections=$2; shift 2 ;;
+      --minutes) [ "$#" -ge 2 ] || die "--minutes requires a value"; minutes=$2; shift 2 ;;
+      --volume) [ "$#" -ge 2 ] || die "--volume requires a value"; volume=$2; shift 2 ;;
+      --how) [ "$#" -ge 2 ] || die "--how requires a value"; how=$2; shift 2 ;;
+      --headless|--no-ui) ui_mode=0; shift ;;
+      --ui) ui_mode=1; shift ;;
+      --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
+      --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
+      --json) JSON_OUT=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -)
+        if [ "$has_source" -eq 0 ]; then
+          source="-"; has_source=1; shift
+        else
+          die "unexpected argument for play: $1"
+        fi
+        ;;
+      -*) die "unknown option for play: $1" ;;
+      *)
+        if [ "$has_source" -eq 0 ]; then
+          source=$1; has_source=1; shift
+        else
+          die "unexpected argument for play: $1"
+        fi
+        ;;
+    esac
+  done
+
+  [ "$has_source" -eq 1 ] || die "play requires a JS composition file path or '-' for stdin"
+  case "$how" in pip|beside|below) ;; *) die "invalid --how: $how (expected pip, beside, or below)" ;; esac
+  is_number "$minutes" || die "invalid --minutes: $minutes"
+  [[ "$volume" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]] ||
+    die "--volume must be in (0, 1]"
+
+  local piece_js=""
+  if [ "$source" = "-" ]; then
+    IFS= read -r -d '' piece_js || true
+  else
+    [ -r "$source" ] || die "composition file not readable: $source"
+    IFS= read -r -d '' piece_js < "$source" || true
+  fi
+  [ -n "$piece_js" ] || die "composition JS is empty"
+  validate_piece_source "$piece_js"
+
+  command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
+  local owner="${OWNER_ARG:-${TERN_PANE:-}}"
+  [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
+  is_int "$owner" || die "invalid owner block ID: $owner"
+
+  # Ensure single-instance playback before opening a new block.
+  stop_recorded_block
+
+  local open_payload
+  if [ "$ui_mode" -eq 0 ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
+  elif [ "$how" = "pip" ]; then
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
+  else
+    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"how\":\"${how}\"}"
+  fi
+
+  local open_out block_id
+  open_out=$(tern_browser 15 "$open_payload")
+  if [[ "$open_out" =~ \"block\":([0-9]+) ]]; then
+    block_id="${BASH_REMATCH[1]}"
+  else
+    die "unexpected open response: $open_out"
+  fi
+
+  local title_js meta_js sections_js piece_escaped
+  title_js=$(json_escape "$title")
+  meta_js=$(json_escape "$meta")
+  sections_js=$(json_escape "$sections")
+  piece_escaped=$(json_escape "$piece_js")
+
+  local ui_helper=""
+  if [ "$ui_mode" -eq 1 ]; then
+    ui_helper=$PLAYER_UI_JS
+  fi
+
+  local js_fn
+  js_fn="async () => {
+${AUDIO_HOST_JS}
+${ui_helper}
+  const minutes = ${minutes};
+  const volume = ${volume};
+  if (!(volume > 0 && volume <= 1)) return 'ERR\\n--volume must be in (0, 1]';
+  const durationSec = Math.round(minutes * 60);
+  const title = \"${title_js}\";
+  const meta = \"${meta_js}\";
+  const sectionsRaw = \"${sections_js}\";
+  const sections = sectionsRaw ? sectionsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+  const pieceSource = \"${piece_escaped}\";
+  let ctrl = null;
+  try {
+    const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+    const compose = new AsyncFunction('api', pieceSource);
+    ctrl = createAudioHost(title, meta, sections, durationSec, volume, compose);
+    await ctrl.startInitial();
+    await new Promise(r => setTimeout(r, 320));
+    const st = ctrl.status();
+    if (st.failed) {
+      await ctrl.fadeOut(0.05).catch(() => {});
+      return 'ERR\\nloop error: ' + st.error;
+    }
+    if (st.audioConnects === 0 && st.loopCount === 0) {
+      await ctrl.fadeOut(0.05).catch(() => {});
+      return 'ERR\\ncomposition scheduled no audio connections or loops (pass JS function body only, without an outer function wrapper)';
+    }
+    window.__ternMusic = ctrl;
+    if (${ui_mode}) {
+      mountPlayerUI(ctrl);
+    }
+    st.block = ${block_id};
+    st.ui = Boolean(${ui_mode});
+    if (${JSON_OUT}) return 'OK\\n' + JSON.stringify(st);
+    const dur = durationSec > 0 ? durationSec + 's' : 'loop';
+    return 'OK\\nPLAYING block=${block_id} title=' + st.title + ' duration=' + dur + ' volume=' + st.volume + ' sample_rate=' + st.sampleRate + ' ui=' + (${ui_mode} ? 'on' : 'headless');
+  } catch (e) {
+    if (ctrl) await ctrl.fadeOut(0.05).catch(() => {});
+    return 'ERR\\n' + (e && e.message ? e.message : String(e));
+  }
+}"
+
+  local result
+  if ! result=$(eval_block_string "$block_id" 15 "$js_fn"); then
+    tern_browser_raw 8 "{\"op\":\"close\",\"block\":${block_id}}" "$WINDOW_SET" "$WINDOW_KEY" >/dev/null 2>&1 || true
+    exit 1
+  fi
+
+  release_if_ui "$block_id" "$ui_mode"
+  save_state "$block_id" "$title" "$ui_mode"
+  printf '%s\n' "$result"
+}
+
+main() {
+  if [ "$#" -lt 1 ]; then
+    usage >&2
+    exit 1
+  fi
+  local cmd=$1
+  shift
+  case "$cmd" in
+    play) cmd_play "$@" ;;
+    pause) cmd_pause_resume pause "$@" ;;
+    resume) cmd_pause_resume resume "$@" ;;
+    replay) cmd_pause_resume replay "$@" ;;
+    seek) cmd_seek "$@" ;;
+    stop) cmd_stop "$@" ;;
+    status) cmd_status "$@" ;;
+    volume) cmd_volume "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $cmd (expected play, pause, resume, replay, seek, stop, status, or volume)" ;;
+  esac
+}
+
+main "$@"
