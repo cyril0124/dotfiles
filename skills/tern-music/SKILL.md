@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Tern Music
 
-Run `scripts/tern-music` (path relative to this skill) by absolute path inside a Tern pane. It uses `bash`, `tern`, and `sleep`: it opens a single-instance Tern browser block (floating PiP studio-monitor UI by default, or parked hidden with `--headless`), wires a stereo Web Audio mastering and 2.8s hall-reverb bus, executes a freshly generated composition script, supports live dragging/seeking along the waveform, and fades out automatically when a timed piece ends.
+Run `scripts/tern-music` (path relative to this skill) by absolute path inside a Tern pane. It runs a single Web Audio engine (floating PiP by default, or hidden with `--headless`), wires a stereo Web Audio mastering and 2.8s hall-reverb bus, executes a freshly generated composition script, supports live dragging/seeking along the waveform, and fades out automatically when a timed piece ends.
 
 ## Workflow
 
@@ -16,7 +16,10 @@ Run `scripts/tern-music` (path relative to this skill) by absolute path inside a
 
 ## Player placement
 
-- Default PiP opens on the active tab. A background process checks the selected window once per second, preserving the corner across tab switches and following focus in zoomed tabs. It exits when the player closes, leaves PiP, is replaced, or five consecutive layout queries fail.
+- Default PiP keeps audio in the original pane. Switching tabs or changing focus in a zoomed tab opens a full view over the focused pane without moving the original player or changing zoom. Both views share the spectrum, timeline, and playback controls. Use the original block ID for CLI commands.
+- Closing the mirror hides it until you switch tabs. Returning to the original pane removes the mirror. Closing the original player ends playback. Use `stop` to close both views.
+- Automatic following uses a Python 3 helper. It listens for Tern layout and pane-close events, combines changes over 120 ms, and checks the layout after 8 seconds without events. Failed layout requests retry after 1, 2, 4, then 8 seconds. The helper keeps the existing view until a replacement opens and exits when the original block disappears or leaves PiP.
+- The helper serves a blank page on a temporary loopback port for a shared browser origin. `BroadcastChannel` carries controls and state changes. A visible, playing mirror requests spectrum samples at up to 20 Hz. Paused and hidden views skip periodic spectrum requests. Opening a new mirror still needs a working Tern connection.
 - Use `--no-follow` to keep PiP on the invoking pane. An explicit `--owner BLOCK` also disables following.
 - Use `--how park` to keep the full player in parked panes, or `--how beside` / `--how below` to dock it. `--headless` skips the UI entirely. None of these modes starts a tracker.
 
@@ -75,4 +78,4 @@ api.loop(() => {
 JS
 ```
 
-Requires `bash` and `tern` on `PATH`, plus `sleep` for PiP following. Playback requires `$TERN_PANE` or `--owner BLOCK` attached to a live Tern window. Use `--window KEY` to select the window.
+Requires `bash` and `tern` on `PATH`, plus `python3` for automatic PiP following. Playback requires `$TERN_PANE` or `--owner BLOCK` attached to a live Tern window. Use `--window KEY` to select the window.

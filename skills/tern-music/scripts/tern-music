@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run custom Web Audio compositions inside a single-instance Tern browser block.
 # Shows a studio-monitor PiP UI (with draggable waveform seek) by default, or runs hidden with --headless.
-# Runtime dependencies: bash (builtins only) and tern.
+# Automatic PiP following also needs Python 3 for the local page origin.
 
 umask 077
 STATE_FILE="${TERN_MUSIC_STATE:-${XDG_RUNTIME_DIR:-$HOME}/.tern-music-${UID}.state}"
@@ -1137,7 +1137,6 @@ function createAudioHostInner(title, meta, sections, durationSec, volume, compos
 PLAYER_UI_JS='
 function mountPlayerUI(ctrl) {
   const st0 = ctrl.status();
-  document.title = st0.title + " · Tern Music";
   document.head.innerHTML = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
     :root {
       --bg: #141413;
@@ -1393,6 +1392,7 @@ function mountPlayerUI(ctrl) {
     }
   </style>`;
 
+  document.title = st0.title + " · Tern Music";
   document.body.innerHTML = `
     <div class="shell">
       <div class="header">
@@ -1478,6 +1478,7 @@ function mountPlayerUI(ctrl) {
   let dragging = false;
   let dragRatio = 0;
   let drawActive = false;
+  let displayedPause, displayedVolume;
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(sec));
@@ -1530,7 +1531,10 @@ function mountPlayerUI(ctrl) {
       totalEl.textContent = st.durationSec > 0 ? ("/ " + fmtTime(st.durationSec)) : "/ 循环";
     }
 
-    toggleBtn.innerHTML = st.paused ? ICON_PLAY : ICON_PAUSE;
+    if (displayedPause !== st.paused) {
+      toggleBtn.innerHTML = st.paused ? ICON_PLAY : ICON_PAUSE;
+      displayedPause = st.paused;
+    }
     toggleBtn.disabled = ended;
     stopBtn.disabled = ended;
     muteBtn.disabled = ended;
@@ -1538,9 +1542,14 @@ function mountPlayerUI(ctrl) {
 
     const pct = Math.round(st.volume * 100);
     if (document.activeElement !== volSlider) volSlider.value = String(pct);
-    volVal.textContent = pct + "%";
-    updateSliderStyle(pct);
-    muteBtn.innerHTML = pct === 0 ? ICON_MUTE : ICON_VOL;
+    if (pct !== displayedVolume) {
+      volVal.textContent = pct + "%";
+      updateSliderStyle(pct);
+      if ((pct === 0) !== (displayedVolume === 0) || displayedVolume === undefined) {
+        muteBtn.innerHTML = pct === 0 ? ICON_MUTE : ICON_VOL;
+      }
+      displayedVolume = pct;
+    }
 
     const secKey = st.sections.join("|");
     if (secKey !== lastSectionsKey) {
@@ -1612,7 +1621,7 @@ function mountPlayerUI(ctrl) {
   }
 
   function ensureDrawLoop() {
-    if (drawActive) return;
+    if (drawActive || document.hidden) return;
     drawActive = true;
     requestAnimationFrame(draw);
   }
@@ -1665,7 +1674,7 @@ function mountPlayerUI(ctrl) {
     }
 
     syncUI();
-    if (!st.finished && !st.stopped && !st.failed) {
+    if (st.playing && !ctrl.frameDriven && !document.hidden) {
       requestAnimationFrame(draw);
     } else {
       drawActive = false;
@@ -1740,71 +1749,13 @@ function mountPlayerUI(ctrl) {
     syncUI();
     ensureDrawLoop();
   });
-  ctrl.onChange(syncUI);
+  ctrl.onChange(ensureDrawLoop);
+  document.addEventListener("visibilitychange", ensureDrawLoop);
+  window.addEventListener("resize", ensureDrawLoop);
   syncUI();
   ensureDrawLoop();
 }
 '
-
-read_player_layout() {
-  local player=${1:-} layout line id first="" focused="" shown=0 active=0 zoomed=0 player_on_tab=0
-  local inspect=(tern inspect)
-  if [ "$WINDOW_SET" -eq 1 ]; then inspect+=(--window "$WINDOW_KEY"); fi
-  layout=$("${inspect[@]}" 2>/dev/null) || return 1
-
-  target=""
-  corner=""
-  current_owner=""
-  while IFS= read -r line; do
-    if [[ "$line" == [![:space:]]* ]]; then
-      shown=0
-      active=0
-      if [[ "$line" == *' (shown)'* ]]; then shown=1; fi
-    elif [[ "$line" == '  tab '* ]]; then
-      active=0
-      if [[ "$shown" == 1 && "$line" == *' (shown)'* ]]; then
-        active=1
-        if [[ "$line" == *' (zoomed)'* ]]; then zoomed=1; fi
-      fi
-    elif [[ "$line" =~ ^[[:space:]]+([0-9]+)[[:space:]]+ ]]; then
-      id=${BASH_REMATCH[1]}
-      if [[ "$id" == "$player" ]]; then
-        if [[ "$line" =~ [[:space:]]pip[[:space:]]+(tl|tr|bl|br)[[:space:]]+over[[:space:]]+([0-9]+) ]]; then
-          corner=${BASH_REMATCH[1]}
-          current_owner=${BASH_REMATCH[2]}
-          player_on_tab=$active
-        fi
-      elif [[ "$active" == 1 && "$line" != *' pip '* ]]; then
-        if [ -z "$first" ]; then first=$id; fi
-        if [[ "$line" == *' focused' ]]; then focused=$id; fi
-      fi
-    fi
-  done <<< "$layout"
-  if [[ "$player_on_tab" == 0 || "$zoomed" == 1 ]]; then
-    target=${focused:-$first}
-  fi
-  return 0
-}
-
-follow_player() {
-  local player=$1 target corner current_owner failures=0
-  local move=(tern pip "$player")
-  if [ "$WINDOW_SET" -eq 1 ]; then move+=(--window "$WINDOW_KEY"); fi
-  while sleep 1; do
-    load_state
-    [ "$STATE_BLOCK" = "$player" ] || return 0
-    if ! read_player_layout "$player"; then
-      failures=$((failures + 1))
-      [ "$failures" -lt 5 ] || return 0
-      continue
-    fi
-    failures=0
-    [ -n "$corner" ] || return 0
-    if [[ -n "$target" && "$target" != "$current_owner" ]]; then
-      "${move[@]}" --over "$target" --corner "$corner" || true
-    fi
-  done
-}
 
 cmd_play() {
   local source="" has_source=0 title="custom" meta="" sections="" minutes="5" volume="0.85"
@@ -1862,9 +1813,11 @@ cmd_play() {
   command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
   local owner="${OWNER_ARG:-${TERN_PANE:-}}"
   if [[ "$ui_mode" == 0 || "$how" != pip || -n "$OWNER_ARG" ]]; then follow=0; fi
+  local scripts_dir="${BASH_SOURCE[0]%/*}"
+  if [ "$scripts_dir" = "${BASH_SOURCE[0]}" ]; then scripts_dir=.; fi
   if [ "$follow" -eq 1 ]; then
-    local target corner current_owner
-    if read_player_layout && [ -n "$target" ]; then owner=$target; fi
+    command -v python3 >/dev/null || die "PiP following requires python3; use --no-follow to pin the player"
+    [ -r "$scripts_dir/mirror.py" ] && [ -r "$scripts_dir/mirror.js" ] || die "missing PiP mirror helpers"
   fi
   [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
   is_int "$owner" || die "invalid owner block ID: $owner"
@@ -1872,23 +1825,31 @@ cmd_play() {
   # Ensure single-instance playback before opening a new block.
   stop_recorded_block
 
-  local open_payload
-  if [ "$ui_mode" -eq 0 ]; then
-    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
-  elif [ "$how" = "park" ]; then
-    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false,\"width\":720,\"height\":420}"
-  elif [ "$how" = "pip" ]; then
-    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
+  local block_id
+  if [ "$follow" -eq 1 ]; then
+    local tracker=(python3 "$scripts_dir/mirror.py" "$owner")
+    if [ "$WINDOW_SET" -eq 1 ]; then tracker+=(--window "$WINDOW_KEY"); fi
+    IFS= read -r block_id < <(exec "${tracker[@]}" <<< "$PLAYER_UI_JS" 2>/dev/null) || die "PiP tracker failed to start"
+    is_int "$block_id" || die "$block_id"
   else
-    open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"how\":\"${how}\"}"
-  fi
+    local open_payload
+    if [ "$ui_mode" -eq 0 ]; then
+      open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false}"
+    elif [ "$how" = "park" ]; then
+      open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"show\":false,\"width\":720,\"height\":420}"
+    elif [ "$how" = "pip" ]; then
+      open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\"}"
+    else
+      open_payload="{\"op\":\"open\",\"owner\":${owner},\"url\":\"about:blank\",\"how\":\"${how}\"}"
+    fi
 
-  local open_out block_id
-  open_out=$(tern_browser 15 "$open_payload")
-  if [[ "$open_out" =~ \"block\":([0-9]+) ]]; then
-    block_id="${BASH_REMATCH[1]}"
-  else
-    die "unexpected open response: $open_out"
+    local open_out
+    open_out=$(tern_browser 15 "$open_payload")
+    if [[ "$open_out" =~ \"block\":([0-9]+) ]]; then
+      block_id="${BASH_REMATCH[1]}"
+    else
+      die "unexpected open response: $open_out"
+    fi
   fi
 
   local title_js meta_js sections_js piece_escaped
@@ -1900,6 +1861,9 @@ cmd_play() {
   local ui_helper=""
   if [ "$ui_mode" -eq 1 ]; then
     ui_helper=$PLAYER_UI_JS
+    if [ "$follow" -eq 1 ]; then
+      ui_helper+=$'\n'"$(<"$scripts_dir/mirror.js")"
+    fi
   fi
 
   local js_fn
@@ -1934,6 +1898,7 @@ ${ui_helper}
     window.__ternMusic = ctrl;
     if (${ui_mode}) {
       mountPlayerUI(ctrl);
+      if (window.musicChannel) publishPlayer(ctrl, window.musicChannel);
     }
     st.block = ${block_id};
     st.ui = Boolean(${ui_mode});
@@ -1954,9 +1919,6 @@ ${ui_helper}
 
   release_if_ui "$block_id" "$ui_mode"
   save_state "$block_id" "$title" "$ui_mode"
-  if [ "$follow" -eq 1 ]; then
-    follow_player "$block_id" </dev/null >/dev/null 2>&1 &
-  fi
   printf '%s\n' "$result"
 }
 
