@@ -1,6 +1,7 @@
 ---
 name: tern-music
-description: Compose and play custom Web Audio music on the user's computer via Tern's browser (PiP follows the active tab by default; use --no-follow, --how park, or --headless), or pause, resume, seek, adjust volume, check status, and stop playback. Use when asked to generate or play music, ambient soundscapes, or melodies, or to control active music playback.
+description: Compose, play, and control Web Audio music in Tern's browser.
+disable-model-invocation: true
 ---
 
 # Tern Music
