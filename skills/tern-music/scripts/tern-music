@@ -1439,7 +1439,7 @@ function mountPlayerUI(ctrl) {
           <div class="slider-wrap">
             <input id="volSlider" type="range" min="0" max="100" step="1" aria-label="音量"/>
           </div>
-          <span id="volVal" class="vol-val">85%</span>
+          <span id="volVal" class="vol-val">100%</span>
         </div>
       </div>
     </div>
@@ -1473,7 +1473,7 @@ function mountPlayerUI(ctrl) {
   const levels = new Float32Array(BARS);
   const peaks = new Float32Array(BARS);
   let freqData = new Uint8Array(ctrl.analyser.frequencyBinCount);
-  let lastVolumeBeforeMute = st0.volume || 0.85;
+  let lastVolumeBeforeMute = st0.volume || 1;
   let lastSectionsKey = "";
   let dragging = false;
   let dragRatio = 0;
@@ -1719,7 +1719,7 @@ function mountPlayerUI(ctrl) {
       lastVolumeBeforeMute = cur;
       ctrl.setVolume(0);
     } else {
-      ctrl.setVolume(lastVolumeBeforeMute || 0.85);
+      ctrl.setVolume(lastVolumeBeforeMute || 1);
     }
   });
   volSlider.addEventListener("input", () => {
@@ -1758,7 +1758,7 @@ function mountPlayerUI(ctrl) {
 '
 
 cmd_play() {
-  local source="" has_source=0 title="custom" meta="" sections="" minutes="5" volume="0.85"
+  local source="" has_source=0 title="custom" meta="" sections="" minutes="5" volume="1.0"
   local ui_mode=1 how="pip" follow=1
 
   while [ "$#" -gt 0 ]; do

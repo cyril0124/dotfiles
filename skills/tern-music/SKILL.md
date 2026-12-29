@@ -11,7 +11,7 @@ Run `scripts/tern-music` (path relative to this skill) by absolute path inside a
 ## Workflow
 
 1. **Compose for the request**: Generate an original Web Audio script tailored to the user's requested mood, genre, instruments, key, tempo, and duration (default 5 minutes; `--minutes 0` for continuous loop). Build multi-minute pieces with distinct sections, melody, harmony, and stereo depth rather than a static 4-bar loop. Make pieces seek-friendly by initializing bar/step indices from `api.seekOffset` (e.g. `let bar = Math.floor(api.seekOffset / BAR);`).
-2. **Play**: Pipe only the JS function body (statements evaluated inside `new AsyncFunction('api', source)`; do not wrap in `async (api) => { ... }`) to `/abs/path/scripts/tern-music play - --title "NAME" --meta "KEY · BPM" --sections "S1,S2,..." --minutes N [--volume 0.85] [--how pip|park|beside|below] [--no-follow] [--headless]`. Starting a new piece automatically fades out and closes any previous `tern-music` block.
+2. **Play**: Pipe only the JS function body (statements evaluated inside `new AsyncFunction('api', source)`; do not wrap in `async (api) => { ... }`) to `/abs/path/scripts/tern-music play - --title "NAME" --meta "KEY · BPM" --sections "S1,S2,..." --minutes N [--volume V] [--how pip|park|beside|below] [--no-follow] [--headless]`. Omit `--volume` for full volume (1.0) unless the user requests a lower level. Starting a new piece automatically fades out and closes any previous `tern-music` block.
 3. **Control & report**: Use `pause`, `resume`, `seek`, `volume`, `status`, or `stop` as requested. Report the title, style/sections, duration, and block ID. Remote execution confirms Web Audio playback started, not whether local speakers are unmuted.
 
 ## Player placement
@@ -27,7 +27,7 @@ Run `scripts/tern-music` (path relative to this skill) by absolute path inside a
 
 | Task | Command |
 | --- | --- |
-| Play generated JS with PiP UI | `cat <<'JS' \| /abs/path/scripts/tern-music play - --title "TITLE" [--meta "D 大调 · 72 BPM"] [--sections "引子,主旋律,桥段,高潮,尾声"] [--minutes 5] [--volume 0.85]` |
+| Play generated JS with PiP UI | `cat <<'JS' \| /abs/path/scripts/tern-music play - --title "TITLE" [--meta "D 大调 · 72 BPM"] [--sections "引子,主旋律,桥段,高潮,尾声"] [--minutes 5] [--volume V]` |
 | Play hidden (no UI) | `cat <<'JS' \| /abs/path/scripts/tern-music play - --title "TITLE" --headless [--minutes 5]` |
 | Play JS from file | `/abs/path/scripts/tern-music play /path/to/piece.js --title "TITLE" [--minutes 5]` |
 | Pause / resume / replay | `/abs/path/scripts/tern-music pause` / `resume` / `replay` |
