@@ -59,6 +59,7 @@ LOCAL_SKILLS=(
   "x-search"
   "mijia"
   "tern-speak"
+  "tern-speak-mode"
   "tern-music"
 )
 
