@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Tern Speak
 
-Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a Tern pane. It depends only on `bash` and `tern`: it opens a floating PiP browser block with a live acoustic-ripple canvas that follows the active tab (or parked/docked via `--how park|beside|below`, or without UI via `--headless`), plays speech or a chime locally, and closes the block on exit.
+Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a Tern pane. It opens a floating PiP browser block with a live acoustic-ripple canvas that follows the active tab (or parked/docked via `--how park|beside|below`, or without UI via `--headless`), plays speech or a chime locally, and closes the block on exit.
 
 ## Workflow
 
@@ -28,8 +28,9 @@ Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a
 ## Defaults and limits
 
 - Opens a floating PiP ripple window (`--how pip`) on the currently shown tab and follows tab switches during playback, closing on exit (`Esc` stops, `M` toggles mute); pass `--no-follow` to stay on the invoking tab, `--how park` to open in parked panes, or `--headless` for hidden playback without UI. `voices` always runs headless.
-- PiP opens over the focused pane even when zoomed. It skips moves into zoomed tabs to preserve zoom and resumes following on unzoomed tabs.
+- Automatic PiP following keeps audio in the original tab. A synchronized view shows captions and ripples on the active tab, including zoomed panes, without changing zoom. `Esc` and `M` work in either view. An explicit `--owner BLOCK` disables following.
 - Language auto-detects `zh-TW` when text contains CJK characters and `en-US` otherwise; override with `--lang`.
 - Voice auto-selection prefers natural system voices (default `Meijia` for Chinese; `Tingting` for `zh-CN`, `Sinji` for `zh-HK`, `Samantha` for `en-US`) over novelty voices.
-- Long text is split on sentence boundaries and spoken sequentially inside one browser block to avoid WebKit utterance stalls.
+- `say` scrolls subtitles over a dimmed ripple. The current sentence stays centered in large type, with the previous and next sentences faded above and below. Longer sentences play in two-line pages. `chime` and `--headless` have no subtitles.
+- Automatic PiP following requires `python3` for the local mirror helper. Use `--no-follow` to run without Python.
 - Requires `bash` and `tern` on `PATH`, plus `$TERN_PANE` (or `--owner BLOCK` / `--window KEY`) attached to a live Tern window.

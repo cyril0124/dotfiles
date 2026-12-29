@@ -4,15 +4,13 @@ set -euo pipefail
 # Speak text aloud or play a chime through Tern's browser block.
 # Shows a floating PiP acoustic-ripple canvas that follows the active tab by default;
 # supports --how pip|park|beside|below, --no-follow, and --headless (no UI).
-# Runtime dependencies: bash and tern.
+# Runtime dependencies: bash and tern, plus python3 for automatic PiP following.
 
 WINDOW_SET=0
 WINDOW_KEY=""
 OWNER_ARG=""
 JSON_OUT=0
 BLOCK_ID=""
-CURRENT_OWNER=""
-CURRENT_TAB=""
 FOLLOW_ACTIVE=1
 
 die() {
@@ -103,100 +101,6 @@ tern_browser() {
   printf '%s' "$out"
 }
 
-tern_inspect_raw() {
-  local cmd=(tern inspect)
-  if [ "$WINDOW_SET" -eq 1 ]; then
-    cmd+=(--window "$WINDOW_KEY")
-  fi
-  "${cmd[@]}" 2>/dev/null
-}
-
-# Print "TAB_KEY|ZOOMED|TARGET_BLOCK|CUR_CORNER" for the window's currently shown tab.
-detect_shown_target() {
-  local watch_block=${1:-}
-  local out
-  out=$(tern_inspect_raw) || return 1
-
-  local in_shown_session=0 in_shown_tab=0
-  local tab_key="" zoomed=0 focused_id="" first_id="" cur_corner=""
-  local line id
-
-  while IFS= read -r line; do
-    if [[ "$line" != [[:space:]]* ]]; then
-      if [[ "$line" == *' (shown)'* ]]; then
-        in_shown_session=1
-      else
-        in_shown_session=0
-      fi
-      in_shown_tab=0
-      continue
-    fi
-
-    if [ -n "$watch_block" ] && [[ "$line" =~ ^[[:space:]]+${watch_block}[[:space:]]+.*pip[[:space:]]+(tl|tr|bl|br)[[:space:]]+over[[:space:]] ]]; then
-      cur_corner="${BASH_REMATCH[1]}"
-    fi
-
-    if [ "$in_shown_session" -eq 1 ] && [[ "$line" == '  tab '* ]]; then
-      if [[ "$line" == *' (shown)'* ]]; then
-        in_shown_tab=1
-        tab_key="${line%% (*}"
-        tab_key="${tab_key#  }"
-        if [[ "$line" == *' (zoomed)'* ]]; then
-          zoomed=1
-        else
-          zoomed=0
-        fi
-        focused_id=""
-        first_id=""
-      else
-        in_shown_tab=0
-      fi
-      continue
-    fi
-
-    if [ "$in_shown_tab" -eq 1 ] && [[ "$line" =~ ^[[:space:]]+([0-9]+)[[:space:]]+ ]]; then
-      id="${BASH_REMATCH[1]}"
-      [ "$id" = "$watch_block" ] && continue
-      [[ "$line" == *' pip '* ]] && continue
-      if [ -z "$first_id" ]; then
-        first_id=$id
-      fi
-      if [[ "$line" == *'  focused' ]] || [[ "$line" == *' focused' ]]; then
-        focused_id=$id
-      fi
-    fi
-  done <<< "$out"
-
-  local target="${focused_id:-$first_id}"
-  [ -n "$target" ] || return 1
-  printf '%s|%s|%s|%s\n' "$tab_key" "$zoomed" "$target" "$cur_corner"
-}
-
-follow_active_tab() {
-  [ -n "$BLOCK_ID" ] || return 0
-  local info tab_key zoomed target corner
-  info=$(detect_shown_target "$BLOCK_ID") || return 0
-  IFS='|' read -r tab_key zoomed target corner <<< "$info"
-  [ -n "$target" ] || return 0
-
-  [ "$zoomed" -eq 0 ] || return 0
-  if [ "$target" != "$CURRENT_OWNER" ] && [ "$tab_key" != "$CURRENT_TAB" ]; then
-    local cmd=(tern pip "$BLOCK_ID" --over "$target")
-    if [ -n "$corner" ]; then
-      cmd+=(--corner "$corner")
-    fi
-    if [ "$WINDOW_SET" -eq 1 ]; then
-      cmd+=(--window "$WINDOW_KEY")
-    fi
-    if "${cmd[@]}" >/dev/null 2>&1; then
-      CURRENT_OWNER=$target
-      CURRENT_TAB=$tab_key
-    fi
-  else
-    CURRENT_TAB=$tab_key
-  fi
-}
-
 cleanup() {
   if [ -n "$BLOCK_ID" ]; then
     tern_browser_raw 10 "{\"op\":\"close\",\"block\":${BLOCK_ID}}" >/dev/null 2>&1 || true
@@ -211,21 +115,19 @@ open_block() {
   command -v tern >/dev/null 2>&1 || die "tern binary not found on PATH"
 
   local owner="${OWNER_ARG:-${TERN_PANE:-}}"
-  CURRENT_TAB=""
-  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
-    local info tab_key zoomed target corner
-    if info=$(detect_shown_target); then
-      IFS='|' read -r tab_key zoomed target corner <<< "$info"
-      if [ -n "$target" ]; then
-        owner=$target
-        CURRENT_TAB=$tab_key
-      fi
-    fi
-  fi
-
   [ -n "$owner" ] || die "TERN_PANE is not set; run inside a Tern pane or pass --owner BLOCK"
   is_int "$owner" || die "invalid owner block ID: $owner"
-  CURRENT_OWNER=$owner
+  if [ "$ui_mode" -eq 1 ] && [ "$how" = pip ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
+    command -v python3 >/dev/null || die "PiP following requires python3; use --no-follow to pin the window"
+    local dir=${BASH_SOURCE[0]%/*}
+    if [ "$dir" = "${BASH_SOURCE[0]}" ]; then dir=.; fi
+    local tracker=(python3 "$dir/mirror.py" "$owner")
+    if [ "$WINDOW_SET" -eq 1 ]; then tracker+=(--window "$WINDOW_KEY"); fi
+    IFS= read -r BLOCK_ID < <(exec "${tracker[@]}" <<< "$SPEAK_UI_JS" 2>/dev/null) || die "PiP tracker failed to start"
+    is_int "$BLOCK_ID" || die "$BLOCK_ID"
+    trap cleanup EXIT
+    return
+  fi
 
   local open_payload
   if [ "$ui_mode" -eq 0 ]; then
@@ -288,7 +190,6 @@ eval_block_string() {
 
 wait_ui_completion() {
   local timeout=$1
-  local track_follow=${2:-0}
   local deadline=$(( SECONDS + timeout ))
   local blocks_out rest entry
 
@@ -320,9 +221,6 @@ wait_ui_completion() {
         eval_block_string 8 "$collect_js"
         return 0
       fi
-    fi
-    if [ "$track_follow" -eq 1 ]; then
-      follow_active_tab
     fi
     sleep 0.25
   done
@@ -451,10 +349,51 @@ function mountSpeakUI(init) {
       display: block;
       width: 100%; height: 100%;
     }
+    body.reading canvas { opacity: .2; }
+    #prompter {
+      position: absolute; inset: 0;
+      -webkit-mask-image: linear-gradient(transparent, black 20%, black 80%, transparent);
+      mask-image: linear-gradient(transparent, black 20%, black 80%, transparent);
+    }
+    .caption {
+      position: absolute; inset: 50% 4% auto;
+      transform: translateY(-50%);
+      color: #fffaf1; text-align: center;
+      text-shadow: 0 2px 4px #141413, 0 0 12px #141413, 0 0 24px #141413;
+      font: 600 min(8.6vw, 15vh)/1.3 system-ui, sans-serif;
+      overflow-wrap: anywhere; text-wrap: balance;
+    }
+    .caption:not([data-position="0"]) { opacity: .58; }
+    .caption[data-position="-1"] {
+      transform: translateY(calc(-50% - var(--edge))) scale(.58) translateY(-50%);
+    }
+    .caption[data-position="1"] {
+      transform: translateY(calc(-50% + var(--edge))) scale(.58) translateY(50%);
+    }
+    .caption[data-position="-2"] { transform: translateY(calc(-50% - 70vh)) scale(.58); }
+    .caption[data-position="2"] { transform: translateY(calc(-50% + 70vh)) scale(.58); }
+    @media (prefers-reduced-motion: no-preference) {
+      .caption { transition: transform 350ms ease-in-out, opacity 350ms ease-in-out; }
+    }
   </style>`;
   document.title = (init.titlePrefix || "Tern Speak") + " · Tern Speak";
 
-  document.body.innerHTML = `<canvas id="ripple" aria-label="Tern Speak"></canvas>`;
+  document.body.innerHTML = `<canvas id="ripple" aria-label="Tern Speak"></canvas><div id="prompter"></div>`;
+  const prompter = document.getElementById("prompter");
+  function positionContext() {
+    const current = prompter.querySelector("[data-position=\"0\"]");
+    if (current) prompter.style.setProperty("--edge", `calc(${current.offsetHeight / 2}px + 2.5vh)`);
+  }
+  window.addEventListener("resize", positionContext);
+
+  function addCaption(text, position) {
+    const caption = document.createElement("div");
+    caption.className = "caption";
+    caption.dataset.position = position;
+    caption.textContent = text;
+    prompter.append(caption);
+    return caption;
+  }
 
   const canvas = document.getElementById("ripple");
   const ctx2d = canvas.getContext("2d");
@@ -658,6 +597,22 @@ function mountSpeakUI(init) {
     }
   }, 100);
 
+  const channel = window.speakChannel;
+  let currentIndex = -1;
+  let captions = [];
+  function publishState() {
+    if (!channel) return;
+    channel.postMessage({ titlePrefix: init.titlePrefix, muted: st.muted, index: currentIndex, captions });
+  }
+  if (channel) {
+    channel.onmessage = ({ data }) => {
+      if (data === "stop") init.onStop();
+      if (data === "mute") init.onToggleMute();
+      if (data === "sync") publishState();
+    };
+    publishState();
+  }
+
   return {
     setPhase(phase) {
       if (phase === "done" || phase === "stopped" || phase === "error") {
@@ -666,21 +621,104 @@ function mountSpeakUI(init) {
     },
     setMuted(muted) {
       st.muted = Boolean(muted);
+      publishState();
       if (!st.muted && !st.ended) spawnRipple("accent", 1.05);
       drawFrame(performance.now());
     },
-    setChunk() {
+    subtitlePages(text, lang) {
+      const locale = lang.replace("_", "-");
+      const sentences = new Intl.Segmenter(locale, { granularity: "sentence" });
+      const words = new Intl.Segmenter(locale, { granularity: "word" });
+      const pages = [];
+      const subtitle = addCaption("", 0);
+      const maxHeight = parseFloat(getComputedStyle(subtitle).lineHeight) * 2 + 1;
+      for (const { segment: sentence } of sentences.segment(text)) {
+        if (!sentence.trim()) continue;
+        subtitle.textContent = sentence.trim();
+        if (subtitle.scrollHeight <= maxHeight) {
+          pages.push(sentence.trim());
+          continue;
+        }
+        let page = "";
+        let clauseEnd = 0;
+        for (const { segment } of words.segment(sentence)) {
+          subtitle.textContent = segment;
+          const parts = subtitle.scrollHeight > maxHeight ? Array.from(segment) : [segment];
+          for (const part of parts) {
+            subtitle.textContent = page + part;
+            if (page && subtitle.scrollHeight > maxHeight) {
+              const split = clauseEnd || page.length;
+              pages.push(page.slice(0, split).trim());
+              page = page.slice(split).trimStart();
+              clauseEnd = 0;
+            }
+            page += part;
+            if (/[，、；：,;:]$/.test(part)) clauseEnd = page.length;
+          }
+        }
+        if (page.trim()) pages.push(page.trim());
+      }
+      subtitle.remove();
+      return pages;
+    },
+    setChunk(index, lines) {
+      const advance = currentIndex >= 0 && index === currentIndex + 1;
+      captions = lines;
+      currentIndex = index;
+      publishState();
+      document.body.classList.add("reading");
+      if (advance) {
+        for (const caption of Array.from(prompter.children)) {
+          const position = Number(caption.dataset.position);
+          if (position === -2) caption.remove();
+          else caption.dataset.position = position - 1;
+        }
+      } else {
+        prompter.replaceChildren();
+        for (let pos = -1; pos <= 1; pos++) {
+          if (lines[pos + 1]) addCaption(lines[pos + 1], pos);
+        }
+      }
+      if (lines[3]) addCaption(lines[3], 2);
+      positionContext();
       spawnRipple("accent", 1.15);
       setTimeout(() => spawnRipple("voice", 0.92), 110);
       drawFrame(performance.now());
     },
     pulse(kind, strength) {
+      if (channel) channel.postMessage({ kind, strength });
       st.pulseCount++;
       const resolvedKind = (kind === "voice" && st.pulseCount % 2 === 1) ? "accent" : (kind || "voice");
       spawnRipple(resolvedKind, strength);
       if (performance.now() - st.lastDrawAt > 80) drawFrame(performance.now());
     },
   };
+}
+function mountMirror(channel) {
+  let ui, muted;
+  let index = -1;
+  channel.onmessage = ({ data }) => {
+    if (data.kind) {
+      if (ui) ui.pulse(data.kind, data.strength);
+      return;
+    }
+    if (!ui) {
+      ui = mountSpeakUI({
+        titlePrefix: data.titlePrefix,
+        onStop: () => channel.postMessage("stop"),
+        onToggleMute: () => channel.postMessage("mute"),
+      });
+    }
+    if (data.muted !== muted) {
+      muted = data.muted;
+      ui.setMuted(muted);
+    }
+    if (data.index !== index) {
+      index = data.index;
+      ui.setChunk(index, data.captions);
+    }
+  };
+  channel.postMessage("sync");
 }
 '
 
@@ -792,15 +830,15 @@ ${ui_helper}
   return 'OK\\nSTARTED';
 }"
 
-  local track_follow=0
-  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
-    track_follow=1
-  fi
+  play_block "$ui_mode" "$how" "$timeout" "$js_fn"
+}
 
+play_block() {
+  local ui_mode=$1 how=$2 timeout=$3 js_fn=$4
   open_block "$ui_mode" "$how"
   if [ "$ui_mode" -eq 1 ]; then
     eval_block_string 15 "$js_fn" >/dev/null
-    wait_ui_completion "$timeout" "$track_follow"
+    wait_ui_completion "$timeout"
   else
     eval_block_string "$timeout" "$js_fn"
   fi
@@ -996,7 +1034,6 @@ ${ui_helper}
     return out;
   }
 
-  const chunks = splitChunks(cleaned, 180);
   const autoLang = /[\\u3400-\\u4dbf\\u4e00-\\u9fff]/.test(cleaned) ? 'zh-TW' : 'en-US';
   const requestedLang = cfg.lang || autoLang;
 
@@ -1077,6 +1114,8 @@ ${ui_helper}
     });
   }
 
+  const chunks = ui ? ui.subtitlePages(cleaned, requestedLang) : splitChunks(cleaned, 180);
+
   async function runPlayback() {
     const t0 = Date.now();
     const deadline = t0 + cfg.timeoutMs;
@@ -1108,7 +1147,7 @@ ${ui_helper}
     const cadenceMs = Math.round(260 / Math.max(0.6, Math.min(2.2, cfg.rate)));
 
     for (let i = 0; i < chunks.length && !stopped; i++) {
-      if (ui) ui.setChunk();
+      if (ui) ui.setChunk(i, [chunks[i - 1], chunks[i], chunks[i + 1], chunks[i + 2]]);
       let offset = 0;
 
       while (!stopped) {
@@ -1244,18 +1283,7 @@ ${ui_helper}
   return 'OK\\nSTARTED';
 }"
 
-  local track_follow=0
-  if [ "$ui_mode" -eq 1 ] && [ "$how" = "pip" ] && [ "$FOLLOW_ACTIVE" -eq 1 ] && [ -z "$OWNER_ARG" ]; then
-    track_follow=1
-  fi
-
-  open_block "$ui_mode" "$how"
-  if [ "$ui_mode" -eq 1 ]; then
-    eval_block_string 15 "$js_fn" >/dev/null
-    wait_ui_completion "$timeout" "$track_follow"
-  else
-    eval_block_string "$timeout" "$js_fn"
-  fi
+  play_block "$ui_mode" "$how" "$timeout" "$js_fn"
 }
 
 main() {
