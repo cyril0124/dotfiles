@@ -188,10 +188,28 @@ eval_block_string() {
   esac
 }
 
+source_info() {
+  local origin=${TERN_PANE:-$OWNER_ARG} line tab="" title
+  local cmd=(tern inspect)
+  if [ "$WINDOW_SET" -eq 1 ]; then cmd+=(--window "$WINDOW_KEY"); fi
+  is_int "$origin" || return 0
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]+tab[[:space:]]+([0-9]+) ]]; then
+      tab=${BASH_REMATCH[1]}
+    elif [[ -n "$tab" && "$line" =~ ^[[:space:]]+${origin}[[:space:]]+(.+) ]]; then
+      title=${BASH_REMATCH[1]%%  *}
+      printf '{"tab":"%s","title":"%s"}' "$tab" "$(json_escape "$title")"
+      return
+    fi
+  done < <("${cmd[@]}" 2>/dev/null)
+}
+
 wait_ui_completion() {
   local timeout=$1
   local deadline=$(( SECONDS + timeout ))
-  local blocks_out rest entry
+  local blocks_out rest entry last_request=""
+  local focus=(tern focus "${TERN_PANE:-$OWNER_ARG}")
+  if [ "$WINDOW_SET" -eq 1 ]; then focus+=(--window "$WINDOW_KEY"); fi
 
   # Release the block so Esc and M shortcuts and manual close work unobstructed.
   release_block
@@ -210,6 +228,10 @@ wait_ui_completion() {
       fi
       rest=${blocks_out#*\"block\":${BLOCK_ID}}
       entry=${rest%%\}*}
+      if [[ "$entry" =~ '"title":"Tern Speak Focus '([0-9]+)'"' ]] && [ "${BASH_REMATCH[1]}" != "$last_request" ]; then
+        last_request=${BASH_REMATCH[1]}
+        "${focus[@]}" >/dev/null 2>&1 || true
+      fi
       if [[ "$entry" == *'"title":"已完成 · Tern Speak"'* ]] || \
          [[ "$entry" == *'"title":"已停止 · Tern Speak"'* ]] || \
          [[ "$entry" == *'"title":"错误 · Tern Speak"'* ]]; then
@@ -350,6 +372,18 @@ function mountSpeakUI(init) {
       width: 100%; height: 100%;
     }
     body.reading canvas { opacity: .2; }
+    #source {
+      position: absolute; top: 2.5vh; left: 3%; max-width: 94%;
+      display: flex; align-items: center; gap: .65em;
+      border: 0; padding: 0; background: transparent; cursor: pointer;
+      font: 500 min(3vw, 4.5vh)/1.35 system-ui, sans-serif; color: #b5b3ad;
+    }
+    #source strong {
+      flex: none; padding: .12em .55em; border-radius: .4em;
+      color: #f59b65; background: #f28a5021;
+    }
+    #source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    #source:hover { color: #fffaf1; }
     #prompter {
       position: absolute; inset: 0;
       -webkit-mask-image: linear-gradient(transparent, black 20%, black 80%, transparent);
@@ -365,21 +399,46 @@ function mountSpeakUI(init) {
     }
     .caption:not([data-position="0"]) { opacity: .58; }
     .caption[data-position="-1"] {
-      transform: translateY(calc(-50% - var(--edge))) scale(.58) translateY(-50%);
+      transform: translateY(calc(-50% - var(--edge))) scale(var(--context-scale, .58)) translateY(-50%);
     }
     .caption[data-position="1"] {
-      transform: translateY(calc(-50% + var(--edge))) scale(.58) translateY(50%);
+      transform: translateY(calc(-50% + var(--edge))) scale(var(--context-scale, .58)) translateY(50%);
     }
     .caption[data-position="-2"] { transform: translateY(calc(-50% - 70vh)) scale(.58); }
     .caption[data-position="2"] { transform: translateY(calc(-50% + 70vh)) scale(.58); }
     @media (prefers-reduced-motion: no-preference) {
-      .caption { transition: transform 350ms ease-in-out, opacity 350ms ease-in-out; }
+      #prompter.scrolling .caption { transition: transform 350ms ease-in-out, opacity 350ms ease-in-out; }
     }
   </style>`;
   document.title = (init.titlePrefix || "Tern Speak") + " · Tern Speak";
 
   document.body.innerHTML = `<canvas id="ripple" aria-label="Tern Speak"></canvas><div id="prompter"></div>`;
   const prompter = document.getElementById("prompter");
+  const source = init.source || window.speakSource;
+  const playbackTitle = document.title;
+  let focusRequest = 0;
+  function focusSource() {
+    if (init.onFocusSource) return init.onFocusSource();
+    if (window.__ternSpeak?.done) return;
+    const request = "Tern Speak Focus " + (++focusRequest);
+    document.title = request;
+    setTimeout(() => {
+      if (document.title === request) document.title = playbackTitle;
+    }, 1500);
+  }
+  if (source) {
+    const button = document.createElement("button");
+    button.id = "source";
+    button.title = "返回来源 · " + source.title;
+    button.innerHTML = `<strong></strong><span></span>`;
+    button.querySelector("strong").textContent = "Tab " + source.tab;
+    const task = source.title.match(/^mpi - (.+) - (.+)$/);
+    button.querySelector("span").textContent = task ? task[2] + " · " + task[1] : source.title;
+    button.onclick = focusSource;
+    document.body.append(button);
+    prompter.style.top = "10vh";
+    prompter.style.setProperty("--context-scale", ".49");
+  }
   function positionContext() {
     const current = prompter.querySelector("[data-position=\"0\"]");
     if (current) prompter.style.setProperty("--edge", `calc(${current.offsetHeight / 2}px + 2.5vh)`);
@@ -602,12 +661,13 @@ function mountSpeakUI(init) {
   let captions = [];
   function publishState() {
     if (!channel) return;
-    channel.postMessage({ titlePrefix: init.titlePrefix, muted: st.muted, index: currentIndex, captions });
+    channel.postMessage({ source, titlePrefix: init.titlePrefix, muted: st.muted, index: currentIndex, captions });
   }
   if (channel) {
     channel.onmessage = ({ data }) => {
       if (data === "stop") init.onStop();
       if (data === "mute") init.onToggleMute();
+      if (data === "focus") focusSource();
       if (data === "sync") publishState();
     };
     publishState();
@@ -667,6 +727,7 @@ function mountSpeakUI(init) {
       currentIndex = index;
       publishState();
       document.body.classList.add("reading");
+      prompter.classList.toggle("scrolling", advance);
       if (advance) {
         for (const caption of Array.from(prompter.children)) {
           const position = Number(caption.dataset.position);
@@ -705,6 +766,8 @@ function mountMirror(channel) {
     if (!ui) {
       ui = mountSpeakUI({
         titlePrefix: data.titlePrefix,
+        source: data.source,
+        onFocusSource: () => channel.postMessage("focus"),
         onStop: () => channel.postMessage("stop"),
         onToggleMute: () => channel.postMessage("mute"),
       });
@@ -837,6 +900,11 @@ play_block() {
   local ui_mode=$1 how=$2 timeout=$3 js_fn=$4
   open_block "$ui_mode" "$how"
   if [ "$ui_mode" -eq 1 ]; then
+    local source
+    source=$(source_info)
+    if [ -n "$source" ]; then
+      js_fn="async () => { window.speakSource = ${source}; return (${js_fn})(); }"
+    fi
     eval_block_string 15 "$js_fn" >/dev/null
     wait_ui_completion "$timeout"
   else

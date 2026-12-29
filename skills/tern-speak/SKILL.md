@@ -28,6 +28,7 @@ Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a
 ## Defaults and limits
 
 - Opens a floating PiP ripple window (`--how pip`) on the currently shown tab and follows tab switches during playback, closing on exit (`Esc` stops, `M` toggles mute); pass `--no-follow` to stay on the invoking tab, `--how park` to open in parked panes, or `--headless` for hidden playback without UI. `voices` always runs headless.
+- The top-left source button shows the invoking tab number and pane title at playback start. Click it in either view to focus the original pane. If Tern cannot identify the source, the button stays hidden.
 - Automatic PiP following keeps audio in the original tab. A synchronized view shows captions and ripples on the active tab, including zoomed panes, without changing zoom. `Esc` and `M` work in either view. An explicit `--owner BLOCK` disables following.
 - Language auto-detects `zh-TW` when text contains CJK characters and `en-US` otherwise; override with `--lang`.
 - Voice auto-selection prefers natural system voices (default `Meijia` for Chinese; `Tingting` for `zh-CN`, `Sinji` for `zh-HK`, `Samantha` for `en-US`) over novelty voices.
