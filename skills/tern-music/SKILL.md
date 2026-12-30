@@ -48,6 +48,13 @@ Input is executed as the body of `new AsyncFunction('api', source)` with `api` a
 - `api.loop(fn, ms = 500)`: runs a lookahead scheduler auto-cleared on seek, finish, or stop (sync errors or rejected promises stop playback and surface as `FAILED` in `status`); `api.onStop(fn)`: registers cleanup hooks (e.g. stopping looping `BufferSource` nodes) run on seek, finish, and stop.
 - `api.setMeta(text)` / `api.setSections(list)`: optional runtime updates to the player UI header subtitle and clickable waveform section markers.
 
+### Timing and Silence Checks
+
+- Schedule notes and fades in audio seconds using `api.ctx.currentTime` and `api.endEpoch`.
+- For a fixed stop time, compute remaining time on the host just before playback. Skip slots with under 1 second left, and pass a `--minutes` value that rounds to at least 1 second (`Math.round(minutes * 60) >= 1`, because `0` starts continuous loop mode). Never compare a host timestamp with browser `Date.now()`: the clocks can differ.
+- On first play, save `performance.now() + api.durationSec * 1000` on `window` under a unique slot key. Reuse that deadline on seek. Route voices through your own master `GainNode` into `api.connect(...)` (or fade `api.dry.gain` and `api.wet.gain`, not `api.master.gain`), and fade it to zero by `Math.min(api.endEpoch, api.ctx.currentTime + (deadline - performance.now()) / 1000)`. If already past it, stay silent.
+- When diagnosing silence, sample `window.__ternMusic.analyser.getFloatTimeDomainData(buffer)` across several expected notes in the original player. `PLAYING` alone does not confirm a signal.
+
 ### Minimal Example
 
 ```bash
