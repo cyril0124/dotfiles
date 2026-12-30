@@ -652,16 +652,26 @@ function createAudioHostInner(title, meta, sections, durationSec, volume, compos
   comp.attack.value = 0.02;
   comp.release.value = 0.25;
 
+  const makeup = ctx.createGain();
+  makeup.gain.value = 2.2;
+
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -2.5;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.08;
+
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   analyser.smoothingTimeConstant = 0.80;
-  analyser.minDecibels = -86;
-  analyser.maxDecibels = -18;
+  analyser.minDecibels = -80;
+  analyser.maxDecibels = -10;
 
   const masterDry = ctx.createGain();
-  masterDry.gain.value = 0.84;
+  masterDry.gain.value = 1.0;
   const masterWet = ctx.createGain();
-  masterWet.gain.value = 0.50;
+  masterWet.gain.value = 0.60;
 
   // 2.8s stereo hall reverb impulse response
   const irLen = Math.floor(ctx.sampleRate * 2.8);
@@ -682,8 +692,10 @@ function createAudioHostInner(title, meta, sections, durationSec, volume, compos
   masterDry.connect(comp);
   masterWet.connect(convolver);
   convolver.connect(comp);
-  comp.connect(analyser);
-  comp.connect(master);
+  comp.connect(makeup);
+  makeup.connect(limiter);
+  limiter.connect(analyser);
+  limiter.connect(master);
   master.connect(ctx.destination);
 
   // Per-generation scene buses allow click-free crossfading on seek.
