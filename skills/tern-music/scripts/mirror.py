@@ -119,22 +119,22 @@ def update_view(active, home, source, view):
     target = focused(active)
     if not target:
         return view
-    mirror, destination = view
+    mirror, destination, _ = view
     owner = source['pip']['owner']
     if active['id'] == home['id'] and (not active['zoomed'] or target == owner):
         close(mirror)
-        return None, None
+        return None, None, None
 
     key = (active['id'], target if active['zoomed'] else None)
     if key == destination:
         return view
     replacement = open_view(target, source['pip']['corner'], mirror=True)
     close(mirror)
-    return replacement, key
+    return replacement, key, target
 
 
 def track(player):
-    view = (None, None)
+    view = (None, None, None)
     retry_delay = 1
     updates = layout_updates()
     try:
@@ -146,6 +146,18 @@ def track(player):
                 retry_close(panes)
                 if player not in panes or not panes[player][1].get('pip'):
                     return
+                mirror, destination, mirror_owner = view
+                if mirror is not None:
+                    if mirror not in panes:
+                        if mirror_owner in panes:
+                            close(player)
+                            view = (None, None, None)
+                            return
+                        view = (None, None, None)
+                    else:
+                        pip = panes[mirror][1].get('pip')
+                        if pip:
+                            view = (mirror, destination, pip['owner'])
                 home, source = panes[player]
                 view = update_view(active, home, source, view)
                 retry_delay = 1

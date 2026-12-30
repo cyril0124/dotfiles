@@ -17,7 +17,7 @@ Run `scripts/tern-music` (path relative to this skill) by absolute path inside a
 ## Player placement
 
 - Default PiP keeps audio in the original pane. Switching tabs or changing focus in a zoomed tab opens a full view over the focused pane without moving the original player or changing zoom. Both views share the spectrum, timeline, and playback controls. Use the original block ID for CLI commands.
-- Closing the mirror hides it until you switch tabs. Returning to the original pane removes the mirror. Closing the original player ends playback. Use `stop` to close both views.
+- Closing either the mirror or the original player ends playback and closes both views. Automatic mirror replacement or removal during navigation keeps playback running.
 - Automatic following uses a Python 3 helper. It listens for Tern layout and pane-close events, combines changes over 120 ms, and checks the layout after 8 seconds without events. Failed layout requests retry after 1, 2, 4, then 8 seconds. The helper keeps the existing view until a replacement opens and exits when the original block disappears or leaves PiP.
 - The helper serves a blank page on a temporary loopback port for a shared browser origin. `BroadcastChannel` carries controls and state changes. A visible, playing mirror requests spectrum samples at up to 20 Hz. Paused and hidden views skip periodic spectrum requests. Opening a new mirror still needs a working Tern connection.
 - Use `--no-follow` to keep PiP on the invoking pane. An explicit `--owner BLOCK` also disables following.
