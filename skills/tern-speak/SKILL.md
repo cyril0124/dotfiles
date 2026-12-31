@@ -13,13 +13,13 @@ Run `scripts/tern-speak` (path relative to this skill) by absolute path inside a
 1. **Shape spoken text**: Turn code, Markdown, URLs, and file paths into natural spoken phrasing unless the user asked for verbatim reading. Keep notifications brief.
 2. **Speak or chime**: Run `/abs/path/scripts/tern-speak` with one of the commands below. Pass `--chime` on `say` when an alert tone should precede speech, `--no-follow` to pin PiP to the invoking tab, `--how park` to open in parked panes, or `--headless` to disable the canvas.
 3. **Inspect voices when requested**: Run `voices` before switching `--voice`, rather than guessing voice names.
-4. **Report**: State the spoken text (or chime preset) and selected voice. Remote execution confirms Web Speech / Web Audio playback finished, not whether local speakers are unmuted.
+4. **Report**: `say` runs asynchronously by default. Respond when it returns `STARTED`. Report startup errors directly. Pass `--wait` only when the user needs the final playback result or selected voice.
 
 ## Commands
 
 | Task | Command |
 | --- | --- |
-| Speak text | `/abs/path/scripts/tern-speak say "TEXT" [--lang zh-CN] [--voice NAME] [--rate 1.05] [--pitch 1.0] [--volume 1.0] [--chime [preset]] [--how pip\|park\|beside\|below] [--no-follow]` |
+| Speak text | `/abs/path/scripts/tern-speak say "TEXT" [--wait] [--lang zh-CN] [--voice NAME] [--rate 1.05] [--pitch 1.0] [--volume 1.0] [--chime [preset]] [--how pip\|park\|beside\|below] [--no-follow]` |
 | Speak headless | `/abs/path/scripts/tern-speak say "TEXT" --headless` |
 | Speak from stdin | `printf '%s' "TEXT" \| /abs/path/scripts/tern-speak say -` |
 | Play a chime | `/abs/path/scripts/tern-speak chime [--preset info\|done\|warn] [--how pip\|park\|beside\|below] [--no-follow] [--headless]` |

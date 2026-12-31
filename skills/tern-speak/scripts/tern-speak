@@ -21,7 +21,7 @@ die() {
 usage() {
   printf '%s\n' \
     'Usage:' \
-    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--how pip|park|beside|below] [--no-follow] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
+    '  tern-speak say <TEXT|-> [--lang TAG] [--voice NAME] [--rate N] [--pitch N] [--volume N] [--chime [info|done|warn]] [--wait] [--how pip|park|beside|below] [--no-follow] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
     '  tern-speak chime [--preset info|done|warn] [--volume N] [--how pip|park|beside|below] [--no-follow] [--headless] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]' \
     '  tern-speak voices [--lang PREFIX] [--timeout SEC] [--owner BLOCK] [--window KEY] [--json]'
 }
@@ -897,7 +897,7 @@ ${ui_helper}
 }
 
 play_block() {
-  local ui_mode=$1 how=$2 timeout=$3 js_fn=$4
+  local ui_mode=$1 how=$2 timeout=$3 js_fn=$4 async=${5:-0}
   open_block "$ui_mode" "$how"
   if [ "$ui_mode" -eq 1 ]; then
     local source
@@ -905,7 +905,23 @@ play_block() {
     if [ -n "$source" ]; then
       js_fn="async () => { window.speakSource = ${source}; return (${js_fn})(); }"
     fi
+  fi
+  if [ "$ui_mode" -eq 1 ] || [ "$async" -eq 1 ]; then
     eval_block_string 15 "$js_fn" >/dev/null
+    if [ "$async" -eq 1 ]; then
+      (
+        trap '' HUP
+        trap cleanup EXIT
+        wait_ui_completion "$timeout"
+      ) </dev/null >/dev/null 2>&1 &
+      trap - EXIT
+      if [ "$JSON_OUT" -eq 1 ]; then
+        printf '{"started":true,"block":%s}\n' "$BLOCK_ID"
+      else
+        printf 'STARTED block=%s\n' "$BLOCK_ID"
+      fi
+      return
+    fi
     wait_ui_completion "$timeout"
   else
     eval_block_string "$timeout" "$js_fn"
@@ -957,7 +973,7 @@ ${VOICES_HELPER_JS}
 
 cmd_say() {
   local text="" has_text=0 lang="" voice="" rate="1.05" pitch="1.0" volume="1.0"
-  local chime="" timeout="" ui_mode=1 how="pip"
+  local chime="" timeout="" ui_mode=1 how="pip" async=1
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -973,6 +989,8 @@ cmd_say() {
       --owner) [ "$#" -ge 2 ] || die "--owner requires a value"; OWNER_ARG=$2; shift 2 ;;
       --window) [ "$#" -ge 2 ] || die "--window requires a value"; WINDOW_SET=1; WINDOW_KEY=$2; shift 2 ;;
       --json) JSON_OUT=1; shift ;;
+      --wait) async=0; shift ;;
+      --async) async=1; shift ;;
       --chime)
         if [ "$#" -ge 2 ] && { [ "$2" = "info" ] || [ "$2" = "done" ] || [ "$2" = "warn" ]; }; then
           chime=$2
@@ -1321,7 +1339,7 @@ ${ui_helper}
     return 'OK\\nSPOKEN voice=' + voiceLabel + ' chunks=' + chunks.length + ' elapsed=' + (elapsedMs / 1000).toFixed(2) + 's';
   }
 
-  if (!cfg.uiMode) {
+  if (!cfg.uiMode && !$async) {
     return await runPlayback();
   }
 
@@ -1351,7 +1369,7 @@ ${ui_helper}
   return 'OK\\nSTARTED';
 }"
 
-  play_block "$ui_mode" "$how" "$timeout" "$js_fn"
+  play_block "$ui_mode" "$how" "$timeout" "$js_fn" "$async"
 }
 
 main() {

@@ -25,7 +25,7 @@ Speech mode is on for this conversation. Say stop speech mode to turn it off.
 TERN_SPEECH
 ```
 
-4. Send the full written answer in the requested format. Do not append a playback report. A playback completion event is not a user request and must never trigger another utterance. If playback fails, deliver the answer anyway and briefly note the failure when the output format permits. Do not retry automatically. Stopping playback with Escape skips only the current utterance.
+4. Send the full written answer as soon as the command returns. `STARTED` confirms startup only; leave playback and cleanup in the background. Do not append a playback report. A playback completion event is not a user request and must never trigger another utterance. If playback fails, deliver the answer anyway and briefly note the failure when the output format permits. Do not retry automatically. Stopping playback with Escape skips only the current utterance.
 
 ## Runtime
 
