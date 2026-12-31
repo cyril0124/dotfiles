@@ -99,6 +99,10 @@
 	cursor: pointer;
 }
 
+.tg-row:hover {
+	background: var(--bg-4, rgba(255, 255, 255, 0.08));
+}
+
 .tg-row-group {
 	color: var(--t3, #8b919d);
 	font-weight: 600;
@@ -109,7 +113,8 @@
 	color: var(--t1, #eceff4);
 }
 
-.tg-row-sel {
+.tg-row-sel,
+.tg-row-sel:hover {
 	background: var(--accent-fill, #5b7cfa);
 	color: #ffffff;
 }

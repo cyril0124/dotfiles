@@ -32,6 +32,8 @@ local pending_g = false
 local collapsed: { [number]: boolean } = {}
 local settled = false
 local rendered_count = 0
+local last_px: number? = nil
+local last_py: number? = nil
 
 local function status_label(status: string): string
 	if status == "working" then
@@ -168,9 +170,10 @@ local function ensure_row(ui: PaneUI, idx: number)
 	ui.el(rk .. "_meta", rk, "span")
 	ui.el(rk .. "_st", rk, "span")
 	ui.bind(rk, "click")
+	ui.bind(rk, "pointermove")
 end
 
-local function render(ui: PaneUI)
+local function render(ui: PaneUI, scroll: boolean?)
 	local entries = build_visible()
 	clamp_cursor(entries)
 
@@ -259,7 +262,7 @@ local function render(ui: PaneUI)
 		end
 	end
 
-	if cursor >= 1 and cursor <= #entries then
+	if scroll ~= false and cursor >= 1 and cursor <= #entries then
 		ui.scroll_into_view("row_" .. tostring(cursor), "nearest")
 	end
 
@@ -294,6 +297,8 @@ return {
 		collapsed = {}
 		settled = false
 		rendered_count = 0
+		last_px = nil
+		last_py = nil
 
 		local entries = build_visible()
 		for i, entry in entries do
@@ -388,6 +393,25 @@ return {
 			cursor = 1
 			pending_g = false
 			render(ui)
+			return
+		end
+
+		if ev.ev == "pointermove" then
+			if ev.clientX ~= nil and ev.clientY ~= nil and ev.clientX == last_px and ev.clientY == last_py then
+				return
+			end
+			last_px = ev.clientX
+			last_py = ev.clientY
+
+			local idx_str = string.match(ev.key, "^row_(%d+)$")
+			local idx = if idx_str ~= nil then tonumber(idx_str) else nil
+			if idx ~= nil and idx ~= cursor then
+				local entries = build_visible()
+				if entries[idx] ~= nil then
+					cursor = idx
+					render(ui, false)
+				end
+			end
 			return
 		end
 
