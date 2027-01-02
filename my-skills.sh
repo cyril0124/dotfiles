@@ -45,6 +45,7 @@ LOCAL_SKILLS=(
   "show-mermaid-ascii"
   "show-svg"
   "show-one-svg"
+  "show-one-svg-mode"
   "show-png"
   "drawio-svg"
   "clone-pr"
