@@ -2,6 +2,14 @@
 	padding-top: 40px;
 }
 
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] + .sf-dock {
+	flex-direction: row;
+	justify-content: space-between;
+	align-items: center;
+	min-height: 24px;
+	padding: 0 5px;
+}
+
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list-scroll.max {
 	max-height: calc(var(--sf-max-rows) * (var(--sf-lh) - 1px));
 }
@@ -12,23 +20,53 @@
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-sidebar'],
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-viewer'] {
-	padding: 8px 6px 4px;
-	gap: 4px;
+	height: 100%;
+	min-height: 0;
+	padding: 6px 6px 4px;
+	gap: 5px;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-sidebar'] {
+	background-color: var(--fill-1);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-viewer'] > .sf-scroll {
+	flex: 1 1 0;
+	max-height: none !important;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head'],
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head-active'] {
-	padding: 0 6px 5px;
-	border-bottom: 2px solid var(--l1);
+	gap: 4px;
+	padding: 0 2px 5px;
+	border-bottom: 1px solid var(--l1);
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head-active'] {
-	border-bottom-color: var(--accent);
+	border-bottom-color: var(--accent-tint-strong);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] [data-role='dv-tool'] {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 2px 5px;
+	border-radius: 4px;
+	font-size: 12px;
+	flex-shrink: 0;
+	cursor: pointer;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] [data-role='dv-tool']:hover {
+	background-color: var(--accent-tint-strong);
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-card,
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-diff {
 	flex-shrink: 0;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view.gap-sm {
+	gap: 8px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-card {
@@ -39,9 +77,19 @@
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card > .sf-card-head {
 	border-radius: 3px;
-	padding: 3px 10px 3px 6px;
+	padding: 3px 14px 3px 6px;
 	min-height: calc(var(--sf-lh) + 6px);
 	background-color: var(--fill-2);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card-ic,
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role^='tree-d'] .sf-item-ic {
+	color: var(--sf-c-muted);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card-meta,
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item-value {
+	font-size: 12px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card.collapsible > .sf-card-head:hover {
@@ -57,39 +105,67 @@
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role^='tree-d'] {
+	--tree-depth: calc(
+		var(--depth-1, 0) +
+		var(--depth-2, 0) +
+		var(--depth-4, 0) +
+		var(--depth-8, 0) +
+		var(--depth-16, 0) +
+		var(--depth-32, 0) +
+		var(--depth-64, 0) +
+		var(--depth-128, 0)
+	);
+	--tree-indent: calc(var(--tree-depth) * 8px);
 	gap: 5px;
-	padding-left: calc(6px + var(--tree-indent, 0px));
+	padding-left: calc(6px + var(--tree-indent));
 	padding-right: 5px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 9px, var(--l2) 9px, var(--l2) 10px);
-	background-size: var(--tree-indent, 0px) 100%;
-	background-position: 3px 0;
+	background-image: repeating-linear-gradient(to right, transparent 0, transparent 7px, var(--l2) 7px, var(--l2) 8px);
+	background-size: var(--tree-indent) 100%;
+	background-position: 6px 0;
 	background-repeat: no-repeat;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role^='tree-d'] .sf-item-value {
+	max-width: none;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list .sf-item {
+	border-radius: 4px;
+	cursor: pointer;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list .sf-item.sel {
 	background-color: var(--accent-tint-strong);
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d1'] {
-	--tree-indent: 10px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b1-'] {
+	--depth-1: 1;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d2'] {
-	--tree-indent: 20px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b2-'] {
+	--depth-2: 2;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d3'] {
-	--tree-indent: 30px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b4-'] {
+	--depth-4: 4;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d4'] {
-	--tree-indent: 40px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b8-'] {
+	--depth-8: 8;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d5'] {
-	--tree-indent: 50px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b16-'] {
+	--depth-16: 16;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d6'] {
-	--tree-indent: 60px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b32-'] {
+	--depth-32: 32;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b64-'] {
+	--depth-64: 64;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role*='-b128-'] {
+	--depth-128: 128;
 }

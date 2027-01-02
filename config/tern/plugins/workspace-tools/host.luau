@@ -32,7 +32,6 @@ type VisibleRow = {
 	name: string,
 	depth: number,
 	collapsed: boolean?,
-	file_count: number?,
 	added: number,
 	removed: number,
 	file: FileEntry?,
@@ -319,12 +318,28 @@ local function sorted_children(dir: TreeDir): { ChildNode }
 		table.insert(list, { sort_key = base, kind = "file", dir = nil, file = f })
 	end
 	table.sort(list, function(a: ChildNode, b: ChildNode): boolean
-		if a.sort_key == b.sort_key then
-			return a.kind < b.kind
+		-- diffnav mixes root entries but places descendants before files in their parent.
+		if dir.path ~= "/" and a.kind ~= b.kind then
+			return a.kind == "dir"
 		end
-		return a.sort_key < b.sort_key
+		local left, right = string.lower(a.sort_key), string.lower(b.sort_key)
+		if left == right then
+			return a.sort_key < b.sort_key
+		end
+		return left < right
 	end)
 	return list
+end
+
+local function compact_directory(dir: TreeDir): TreeDir
+	while #dir.files == 0 do
+		local name, child = next(dir.dirs)
+		if not child or next(dir.dirs, name) ~= nil then
+			break
+		end
+		dir = child
+	end
+	return dir
 end
 
 local function finalize_tree(dir: TreeDir)
@@ -400,7 +415,6 @@ local function build_visible_rows(files: { FileEntry }, collapsed: { [string]: b
 		name = "/",
 		depth = 0,
 		collapsed = root_collapsed,
-		file_count = #root.subtree_files,
 		added = root.added,
 		removed = root.removed,
 		file = nil,
@@ -410,17 +424,17 @@ local function build_visible_rows(files: { FileEntry }, collapsed: { [string]: b
 	local function walk(dir: TreeDir, depth: number)
 		for _, child in sorted_children(dir) do
 			if child.kind == "dir" and child.dir ~= nil then
-				local sub = child.dir
+				local sub = compact_directory(child.dir)
+				local label = if dir.path == "/" then sub.path else string.sub(sub.path, #dir.path + 2)
 				local is_collapsed = collapsed[sub.path] == true
 				local idx = #rows + 1
 				table.insert(rows, {
 					kind = "dir",
 					key = "r" .. tostring(idx),
 					id = sub.path,
-					name = sub.name,
+					name = label,
 					depth = depth,
 					collapsed = is_collapsed,
-					file_count = #sub.subtree_files,
 					added = sub.added,
 					removed = sub.removed,
 					file = nil,
@@ -439,7 +453,6 @@ local function build_visible_rows(files: { FileEntry }, collapsed: { [string]: b
 					name = child.sort_key,
 					depth = depth,
 					collapsed = nil,
-					file_count = 1,
 					added = f.added or 0,
 					removed = f.removed or 0,
 					file = f,
@@ -851,15 +864,30 @@ local function search_key(state: State, search: Search, key: Key): boolean
 	return true
 end
 
+-- Tern items have no inline padding. The stylesheet sums eight bit tokens in data-role.
+local function tree_depth_role(depth: number): string
+	local role = "tree-d" .. tostring(depth) .. "-"
+	local bit = 1
+	while bit <= depth do
+		if bit32.btest(depth, bit) then
+			role ..= "b" .. tostring(bit) .. "-"
+		end
+		bit *= 2
+	end
+	return role
+end
+
 local function build_tree_items(state: State): { Node }
 	local search = state.search
 	if search and search.kind == "file" then
 		local files: { Node } = {}
 		for i, match in search.matches do
 			local icon, tone = status_style(match.file.status)
+			local directory, name = string.match(match.file.path, "^(.+)/([^/]+)$")
 			table.insert(files, ui.node("item", {
 				key = "p" .. tostring(i),
-				label = match.file.path,
+				label = name or match.file.path,
+				detail = directory,
 				icon = icon,
 				tone = tone,
 			}))
@@ -868,17 +896,15 @@ local function build_tree_items(state: State): { Node }
 	end
 	local items: { Node } = {}
 	for _, row in state.rows do
-		local depth_role = "tree-d" .. tostring(math.min(row.depth, 6))
+		local depth_role = tree_depth_role(math.min(row.depth, 255))
 		if row.kind == "root" or row.kind == "dir" then
 			local icon = if row.collapsed then "folder" else "folder-open"
-			local count = row.file_count or 0
 			table.insert(
 				items,
 				ui.node("item", {
 					key = row.key,
 					role = depth_role,
 					label = { ui.span(row.name, if row.kind == "root" then "strong" else "muted strong") },
-					value = { ui.span(tostring(count), "dim mono") },
 					icon = icon,
 					tone = if row.kind == "root" then "accent" else "muted",
 				})
@@ -967,6 +993,7 @@ local function build_diff_stream_cards(state: State, scope_files: { FileEntry })
 			card_children = {
 				ui.node("diff", {
 					key = "d",
+					actions = { line = "focus-diff" },
 					text = patch,
 					path = entry.path,
 					mode = state.mode,
@@ -1011,6 +1038,58 @@ local function help_row(keys: { string }, desc: string): { k: { Span | string },
 		table.insert(k, ui.span(key_name, "key"))
 	end
 	return { k = k, v = desc }
+end
+
+local function tool(action: string, title: string, label: string?, icon: string?, disabled: boolean?): Node
+	return ui.button(label, {
+		key = action,
+		role = "dv-tool",
+		title = title,
+		aria = title,
+		size = "sm",
+		icon = icon,
+		disabled = disabled,
+		actions = { click = action },
+	})
+end
+
+local function start_search(state: State, kind: "file" | "diff")
+	if not active_row(state) then
+		return
+	end
+	local search: Search = {
+		kind = kind,
+		query = "",
+		editing = true,
+		fuzzy = false,
+		exact = false,
+		matches = {},
+		index = 1,
+	}
+	state.search = search
+	find_matches(state, search)
+end
+
+local function toggle_tree(state: State)
+	state.search = nil
+	state.show_tree = not state.show_tree
+	state.focus = if state.show_tree then "tree" else "diff"
+end
+
+local function toggle_mode(state: State)
+	state.mode = if state.mode == "split" then "unified" else "split"
+end
+
+local function refresh(state: State, switch_side: boolean)
+	local row = active_row(state)
+	if switch_side then
+		state.side = if state.side == "staged" then "unstaged" else "staged"
+		state.collapsed = {}
+		state.folded_cards = {}
+	end
+	state.patches = {}
+	state.patch_lines = {}
+	load_files(state, if row and not switch_side then row.id else nil)
 end
 
 local function build_help_layer(): Node
@@ -1130,26 +1209,26 @@ tern.block.define("diff-viewer", {
 		local side_head_role = if state.focus == "tree" then "dv-head-active" else "dv-head"
 		local viewer_head_role = if state.focus == "diff" then "dv-head-active" else "dv-head"
 
+		local side_button = tool("side", "Switch staged / unstaged (S)", string.upper(state.side))
 		local sidebar_children: { Node } = {
-			ui.node("row", { key = "side-head", role = side_head_role, justify = "between", align = "center" }, {
-				ui.text({
-					ui.span(if state.side == "staged" then "STAGED" else "UNSTAGED", "strong accent"),
-					ui.span("  " .. tostring(#state.files), "muted mono"),
-				}),
-				ui.text({
-					ui.span("+" .. tostring(total_add), "success mono"),
-					" ",
-					ui.span("-" .. tostring(total_del), "error mono"),
-				}),
+			ui.node("row", { key = "side-head", role = side_head_role, gap = "xs", align = "center" }, {
+				side_button,
+				ui.node("text", { grow = 1, truncate = "end", spans = { ui.span(tostring(#state.files), "muted mono") } }),
+				tool("refresh", "Refresh (r)", nil, "refresh"),
+				tool("files", "Find file (t)", nil, "search", row == nil),
 			}),
 		}
 
 		if picking and search then
-			table.insert(sidebar_children, ui.node("input", {
-				key = "search",
-				text = search.query,
-				cursor = #search.query,
-				placeholder = "Find file…",
+			table.insert(sidebar_children, ui.node("row", { key = "picker", gap = "xs", align = "center" }, {
+				ui.node("input", {
+					key = "search",
+					grow = 1,
+					text = search.query,
+					cursor = #search.query,
+					placeholder = "Find file…",
+				}),
+				tool("cancel", "Close search (Esc)", nil, "x"),
 			}))
 		end
 
@@ -1243,16 +1322,22 @@ tern.block.define("diff-viewer", {
 			if state.scroll_pct ~= nil then
 				table.insert(viewer_head_right, ui.span(tostring(state.scroll_pct) .. "%  ", "muted mono"))
 			end
-			table.insert(viewer_head_right, ui.span(state.mode, "dim mono"))
 		else
 			table.insert(viewer_head_left, ui.span(state.repo, "muted path"))
 		end
 
+		local header: { Node } = {
+			tool("tree", "Toggle file tree (e)", nil, "sidebar"),
+			ui.node("text", { grow = 1, truncate = "middle", spans = viewer_head_left }),
+			ui.text(viewer_head_right),
+		}
+		if not state.show_tree and not picking then
+			table.insert(header, side_button)
+		end
+		table.insert(header, tool("find", "Search diff (/)", nil, "search", row == nil))
+		table.insert(header, tool("mode", "Switch layout (s)", state.mode))
 		local viewer_children: { Node } = {
-			ui.node("row", { key = "viewer-head", role = viewer_head_role, justify = "between", align = "center" }, {
-				ui.node("text", { truncate = "middle", spans = viewer_head_left }),
-				ui.text(viewer_head_right),
-			}),
+			ui.node("row", { key = "viewer-head", role = viewer_head_role, gap = "xs", align = "center" }, header),
 		}
 		if search and search.kind == "diff" then
 			local count = #search.matches
@@ -1264,12 +1349,18 @@ tern.block.define("diff-viewer", {
 			if count > 0 then
 				status = tostring(search.index) .. "/" .. tostring(count) .. (if count == MATCH_LIMIT then "+" else "")
 			end
-			table.insert(viewer_children, ui.node("input", {
-				key = "find",
-				text = search.query,
-				cursor = #search.query,
-				prompt = { ui.span(mode .. " " .. status .. "  ", "accent strong") },
-				placeholder = "Search diff…",
+			table.insert(viewer_children, ui.node("row", { key = "matches", gap = "xs", align = "center" }, {
+				ui.node("input", {
+					key = "find",
+					grow = 1,
+					text = search.query,
+					cursor = #search.query,
+					prompt = { ui.span(mode .. " " .. status .. "  ", "accent strong") },
+					placeholder = "Search diff…",
+				}),
+				tool("prev", "Previous match", nil, "arrow-up", count == 0),
+				tool("next", "Next match", nil, "arrow-down", count == 0),
+				tool("cancel", "Close search (Esc)", nil, "x"),
 			}))
 			local hit = search.matches[search.index]
 			if hit and hit.line and hit.first and hit.last then
@@ -1306,7 +1397,7 @@ tern.block.define("diff-viewer", {
 
 		local dock_text = if state.show_help then "Esc  close help"
 			elseif picking then "↑↓  move   Enter  select   Esc  cancel"
-			elseif search and search.editing then "↑↓  match   Ctrl+S  case   Ctrl+F  fuzzy   Enter  apply   Esc  cancel"
+			elseif search and search.editing then "Ctrl+S  case   Ctrl+F  fuzzy   Enter  apply"
 			elseif search then "n/N  match   /  edit   Esc  clear"
 			else tostring(#state.files) .. (if #state.files == 1 then " file" else " files") .. "   +" .. tostring(total_add) .. "  -" .. tostring(total_del)
 		local dock = ui.node("row", { justify = "between" }, {
@@ -1371,23 +1462,10 @@ tern.block.define("diff-viewer", {
 			state.show_help = true
 			return true
 		elseif k == "t" or k == "/" then
-			if active_row(state) then
-				local next_search: Search = {
-					kind = if k == "t" then "file" else "diff",
-					query = "",
-					editing = true,
-					fuzzy = false,
-					exact = false,
-					matches = {},
-					index = 1,
-				}
-				state.search = next_search
-				find_matches(state, next_search)
-			end
+			start_search(state, if k == "t" then "file" else "diff")
 			return true
 		elseif k == "e" then
-			state.show_tree = not state.show_tree
-			state.focus = if state.show_tree then "tree" else "diff"
+			toggle_tree(state)
 			return true
 		elseif key.name == "tab" then
 			if state.show_tree then
@@ -1466,21 +1544,13 @@ tern.block.define("diff-viewer", {
 		elseif k == "y" then
 			copy_current_path(state, cx)
 		elseif k == "s" then
-			state.mode = if state.mode == "split" then "unified" else "split"
+			toggle_mode(state)
 		elseif k == "S" then
-			state.side = if state.side == "staged" then "unstaged" else "staged"
-			state.collapsed = {}
-			state.folded_cards = {}
-			state.patches = {}
-			state.patch_lines = {}
-			load_files(state)
+			refresh(state, true)
 		elseif k == "w" then
 			state.wrap = not state.wrap
 		elseif k == "r" then
-			state.patches = {}
-			state.patch_lines = {}
-			local row = active_row(state)
-			load_files(state, if row then row.id else nil)
+			refresh(state, false)
 		else
 			return false
 		end
@@ -1488,8 +1558,29 @@ tern.block.define("diff-viewer", {
 	end,
 
 	event = function(state: State, ev: UiEvent, cx: BlockCx)
-		if ev.ev == "action" and ev.act == "close-help" then
-			state.show_help = false
+		if ev.ev == "action" then
+			local action = ev.act
+			if action == "close-help" then
+				state.show_help = false
+			elseif action == "files" or action == "find" then
+				start_search(state, if action == "files" then "file" else "diff")
+			elseif action == "cancel" then
+				state.search = nil
+			elseif action == "prev" or action == "next" then
+				if state.search then
+					reveal_match(state, state.search, if action == "next" then 1 else -1)
+				end
+			elseif action == "mode" then
+				toggle_mode(state)
+			elseif action == "tree" then
+				toggle_tree(state)
+			elseif action == "refresh" or action == "side" then
+				refresh(state, action == "side")
+			elseif action == "focus-diff" then
+				state.focus = "diff"
+			end
+		elseif ev.ev == "focus" and state.search then
+			state.search.editing = true
 		elseif ev.ev == "scroll" and ev.id == scroll_container_id(state) and type(ev.value) == "table" then
 			local top = tonumber(ev.value.top) or 0
 			local view_h = if type(ev.value.view) == "table" then tonumber(ev.value.view.h) or 0 else 0
@@ -1503,6 +1594,7 @@ tern.block.define("diff-viewer", {
 			if order_idx ~= nil and row ~= nil then
 				local entry = row.scope_files[order_idx]
 				if entry ~= nil then
+					state.focus = "diff"
 					state.folded_cards[entry.path] = ev.collapsed == true
 				end
 			end
@@ -1519,19 +1611,14 @@ tern.block.define("diff-viewer", {
 			if idx ~= nil then
 				state.focus = "tree"
 				local row = state.rows[idx]
-				if row ~= nil then
-					if row.kind == "dir" or row.kind == "root" then
-						if ev.ev == "activate" or idx == state.cursor then
-							toggle_dir(state, row.id)
-						else
-							select_row(state, idx)
-						end
-					else
-						select_row(state, idx)
-						if ev.ev == "activate" then
-							open_current_target(state, cx)
-						end
+				if ev.ev == "activate" then
+					if row and row.kind == "file" and idx == state.cursor then
+						open_current_target(state, cx)
 					end
+				elseif row and row.kind ~= "file" and idx == state.cursor then
+					toggle_dir(state, row.id)
+				elseif row then
+					select_row(state, idx)
 				end
 			end
 		end
