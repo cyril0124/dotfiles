@@ -18,6 +18,8 @@ type VisibleEntry = {
 	row: TabRow?,
 	shortcut: string?,
 	tab_count: number?,
+	waiting: number?,
+	working: number?,
 }
 
 local SHORTCUTS = "1234567890abcde"
@@ -35,30 +37,23 @@ local rendered_count = 0
 local last_px: number? = nil
 local last_py: number? = nil
 
-local function status_label(status: string): string
-	if status == "working" then
-		return "WORKING"
-	elseif status == "waiting_input" then
-		return "WAITING"
-	elseif status == "idle" then
-		return "IDLE"
-	elseif status == "exited" then
-		return "EXITED"
-	end
-	return ""
-end
+local statuses: { [string]: { label: string, class: string } } = {
+	working = { label = "Working", class = "tg-working" },
+	waiting_input = { label = "Waiting", class = "tg-waiting" },
+	idle = { label = "Idle", class = "tg-muted" },
+	exited = { label = "Exited", class = "tg-muted" },
+}
 
-local function status_class(status: string): string
-	if status == "working" then
-		return "tg-status tg-st-working"
-	elseif status == "waiting_input" then
-		return "tg-status tg-st-waiting"
-	elseif status == "idle" then
-		return "tg-status tg-st-idle"
-	elseif status == "exited" then
-		return "tg-status tg-st-exited"
+local function activity(rows: { TabRow }): (number, number)
+	local waiting, working = 0, 0
+	for _, row in rows do
+		if row.status == "waiting_input" then
+			waiting += 1
+		elseif row.status == "working" then
+			working += 1
+		end
 	end
-	return "tg-status"
+	return waiting, working
 end
 
 local function is_interesting(status: string): boolean
@@ -97,11 +92,14 @@ local function build_visible(): { VisibleEntry }
 	for _, sid in groups_order do
 		local rows = groups_rows[sid]
 		local sname = groups_name[sid]
+		local waiting, working = activity(rows)
 		table.insert(entries, {
 			kind = "group",
 			session_id = sid,
 			session_name = sname,
 			tab_count = #rows,
+			waiting = waiting,
+			working = working,
 		})
 		if not collapsed[sid] then
 			for _, row in rows do
@@ -164,37 +162,83 @@ end
 local function ensure_row(ui: PaneUI, idx: number)
 	local rk = "row_" .. tostring(idx)
 	ui.el(rk, "list", "div")
-	ui.el(rk .. "_key", rk, "span")
-	ui.el(rk .. "_mark", rk, "span")
-	ui.el(rk .. "_label", rk, "span")
-	ui.el(rk .. "_meta", rk, "span")
-	ui.el(rk .. "_st", rk, "span")
+	for _, field in { "key", "mark", "icon", "label", "meta", "line", "waiting", "st" } do
+		ui.el(rk .. "_" .. field, rk, "span")
+	end
+	for _, field in { "before", "match", "after" } do
+		ui.el(rk .. "_" .. field, rk .. "_label", "span")
+	end
+	ui.classes(rk .. "_match", "tg-match")
 	ui.bind(rk, "click")
 	ui.bind(rk, "pointermove")
 end
 
-local function render(ui: PaneUI, scroll: boolean?)
+local function label(ui: PaneUI, rk: string, title: string)
+	local first, last = string.find(string.lower(title), string.lower(query), 1, true)
+	if query ~= "" and first and last then
+		ui.text(rk .. "_before", string.sub(title, 1, first - 1))
+		ui.text(rk .. "_match", string.sub(title, first, last))
+		ui.text(rk .. "_after", string.sub(title, last + 1))
+	else
+		ui.text(rk .. "_before", title)
+		ui.text(rk .. "_match", "")
+		ui.text(rk .. "_after", "")
+	end
+end
+
+local function show_activity(ui: PaneUI, key: string, count: number, state: string)
+	ui.classes(key, if count > 0 then "tg-" .. state else "tg-hidden")
+	if count > 0 then
+		ui.text(key, tostring(count) .. " " .. state)
+	end
+end
+
+local function add_hints(ui: PaneUI, id: string, hints: { { string } })
+	ui.el(id, "card", "div")
+	for i, hint in hints do
+		local key = id .. tostring(i)
+		ui.el(key, id, "span")
+		ui.classes(key, "tg-hint")
+		ui.el(key .. "_key", key, "span")
+		ui.classes(key .. "_key", "tg-key")
+		ui.text(key .. "_key", hint[1])
+		ui.el(key .. "_action", key, "span")
+		ui.text(key .. "_action", hint[2])
+	end
+end
+
+local function render(ui: PaneUI, scroll: boolean?, select_first: boolean?)
 	local entries = build_visible()
+	if select_first then
+		cursor = 1
+		for i, entry in entries do
+			if entry.kind == "tab" then
+				cursor = i
+				break
+			end
+		end
+	end
 	clamp_cursor(entries)
-
-	if filter_on then
-		ui.classes("badge_active", "tg-badge tg-badge-warn")
-	else
-		ui.classes("badge_active", "tg-hidden")
+	local sessions, matches = 0, 0
+	for _, entry in entries do
+		if entry.kind == "group" then
+			sessions += 1
+			matches += entry.tab_count or 0
+		end
 	end
-
-	if not query_mode and query ~= "" then
-		ui.classes("badge_query", "tg-badge tg-badge-accent")
-		ui.text("badge_query", "filter: " .. query)
+	local waiting, working = activity(all_rows)
+	show_activity(ui, "waiting", waiting, "waiting")
+	show_activity(ui, "working", working, "working")
+	ui.classes("badge_active", if filter_on then "tg-active" else "tg-hidden")
+	if filter_on or query ~= "" then
+		ui.text("counts", string.format("%d / %d tabs", matches, #all_rows))
 	else
-		ui.classes("badge_query", "tg-hidden")
+		local session_unit = if sessions == 1 then "session" else "sessions"
+		local tab_unit = if #all_rows == 1 then "tab" else "tabs"
+		ui.text("counts", string.format("%d %s · %d %s", sessions, session_unit, #all_rows, tab_unit))
 	end
-
-	if query_mode then
-		ui.classes("search_row", "tg-search")
-	else
-		ui.classes("search_row", "tg-hidden")
-	end
+	ui.classes("search_row", if query_mode then "tg-search tg-editing" else "tg-search")
+	ui.text("hint", if query_mode then "Esc" else "/")
 
 	if #entries == 0 then
 		ui.classes("empty", "tg-empty")
@@ -217,19 +261,28 @@ local function render(ui: PaneUI, scroll: boolean?)
 		if entry.kind == "group" then
 			ui.classes(rk, "tg-row tg-row-group" .. sel)
 			ui.classes(rk .. "_key", "tg-hidden")
-			ui.classes(rk .. "_mark", "tg-hidden")
-			ui.classes(rk .. "_label", "tg-label")
-			local marker = if collapsed[entry.session_id] then "▸ " else "▾ "
-			ui.text(rk .. "_label", marker .. entry.session_name)
-			ui.classes(rk .. "_meta", "tg-meta")
+			ui.classes(rk .. "_mark", "tg-folder")
+			ui.text(rk .. "_mark", if collapsed[entry.session_id] then "▸" else "▾")
+			local folded = collapsed[entry.session_id]
+			ui.classes(rk .. "_icon", "tg-hidden")
+			label(ui, rk, entry.session_name)
+			ui.classes(rk .. "_label", "tg-group-name")
+			ui.classes(rk .. "_meta", "tg-muted")
 			ui.text(rk .. "_meta", tostring(entry.tab_count or 0))
-			ui.classes(rk .. "_st", "tg-hidden")
+			ui.classes(rk .. "_line", "tg-line")
+			show_activity(ui, rk .. "_waiting", if folded then entry.waiting or 0 else 0, "waiting")
+			show_activity(ui, rk .. "_st", if folded then entry.working or 0 else 0, "working")
 		elseif entry.row ~= nil then
 			local row = entry.row
 			ui.classes(rk, "tg-row tg-row-tab" .. sel)
 
-			ui.classes(rk .. "_key", "tg-key")
-			ui.text(rk .. "_key", if entry.shortcut ~= nil then "[" .. entry.shortcut .. "]" else "")
+			ui.classes(rk .. "_line", "tg-hidden")
+			ui.classes(rk .. "_waiting", "tg-hidden")
+			ui.classes(rk .. "_key", if entry.shortcut then "tg-key" else "tg-spacer")
+			ui.text(rk .. "_key", entry.shortcut or "")
+			local active = is_interesting(row.status)
+			ui.classes(rk .. "_icon", if active then "tg-icon tg-agent" else "tg-icon")
+			ui.text(rk .. "_icon", if active then "✦" else ">_")
 
 			if row.focused then
 				ui.classes(rk .. "_mark", "tg-mark")
@@ -243,22 +296,12 @@ local function render(ui: PaneUI, scroll: boolean?)
 			end
 
 			ui.classes(rk .. "_label", "tg-label")
-			ui.text(rk .. "_label", row.title)
-
-			if row.panes > 1 then
-				ui.classes(rk .. "_meta", "tg-meta")
-				ui.text(rk .. "_meta", tostring(row.panes) .. " panes")
-			else
-				ui.classes(rk .. "_meta", "tg-hidden")
-			end
-
-			local st = status_label(row.status)
-			if st ~= "" then
-				ui.classes(rk .. "_st", status_class(row.status))
-				ui.text(rk .. "_st", st)
-			else
-				ui.classes(rk .. "_st", "tg-hidden")
-			end
+			label(ui, rk, row.title)
+			ui.classes(rk .. "_meta", "tg-meta")
+			ui.text(rk .. "_meta", if row.panes > 1 then tostring(row.panes) .. " panes" else "")
+			local status = statuses[row.status]
+			ui.classes(rk .. "_st", "tg-status " .. (if status then status.class else "tg-muted"))
+			ui.text(rk .. "_st", if status then status.label elseif row.focused then "Current" else "")
 		end
 	end
 
@@ -266,11 +309,8 @@ local function render(ui: PaneUI, scroll: boolean?)
 		ui.scroll_into_view("row_" .. tostring(cursor), "nearest")
 	end
 
-	if query_mode then
-		ui.text("foot", "type to filter · ↑/↓ move · Enter select · Ctrl+U clear · Esc exit filter")
-	else
-		ui.text("foot", "j/k move · 1-9,0,a-e jump · n last · h/l fold · / filter · f active · q/Esc close")
-	end
+	ui.classes("foot", if query_mode then "tg-hidden" else "tg-foot")
+	ui.classes("search_foot", if query_mode then "tg-foot" else "tg-hidden")
 end
 
 local function load_model(model: any)
@@ -323,14 +363,23 @@ return {
 		ui.text("title", "Tab Goto")
 
 		ui.el("badge_active", "head", "span")
-		ui.text("badge_active", "active only")
+		ui.text("badge_active", "Active only")
+		ui.el("counts", "head", "span")
+		ui.classes("counts", "tg-counts")
 
-		ui.el("badge_query", "head", "span")
-
-		ui.el("search_row", "card", "div")
+		ui.el("search_row", "head", "div")
+		ui.el("search_icon", "search_row", "span")
+		ui.icon("search_icon", "search")
+		ui.classes("search_icon", "tg-icon")
 		ui.el("query", "search_row", "input")
 		ui.classes("query", "tg-input")
-		ui.attr("query", "placeholder", "Filter tabs...")
+		ui.attr("query", "placeholder", "Filter tabs…")
+		ui.bind("query", "focus")
+		ui.el("hint", "search_row", "span")
+		ui.classes("hint", "tg-key")
+		ui.bind("search_row", "click")
+		ui.el("waiting", "head", "span")
+		ui.el("working", "head", "span")
 
 		ui.el("list", "card", "div")
 		ui.classes("list", "tg-list")
@@ -338,8 +387,13 @@ return {
 		ui.el("empty", "list", "div")
 		ui.text("empty", "No matching tabs")
 
-		ui.el("foot", "card", "div")
-		ui.classes("foot", "tg-foot")
+		add_hints(ui, "foot", {
+			{ "j/k", "Move" }, { "h/l", "Fold" }, { "n", "Last" }, { "f", "Active" },
+			{ "1–9 0 a–e", "Jump" }, { "Esc", "Close" }, { "↵", "Go" },
+		})
+		add_hints(ui, "search_foot", {
+			{ "↑/↓", "Move" }, { "Enter", "Select" }, { "Ctrl+U", "Clear" }, { "Esc", "Exit filter" },
+		})
 
 		ui.bind("backdrop", "click")
 		ui.bind("query", "input")
@@ -388,11 +442,18 @@ return {
 	end,
 
 	event = function(ui: PaneUI, ev: PaneEvent)
+		if (ev.ev == "focus" and ev.key == "query") or (ev.ev == "click" and ev.key == "search_row") then
+			if not query_mode then
+				query_mode = true
+				render(ui)
+				ui.focus("query")
+			end
+			return
+		end
 		if ev.ev == "input" and ev.key == "query" then
 			query = ev.value
-			cursor = 1
 			pending_g = false
-			render(ui)
+			render(ui, true, true)
 			return
 		end
 
@@ -544,8 +605,7 @@ return {
 			end
 		elseif act == "toggle_filter" then
 			filter_on = not filter_on
-			cursor = 1
-			render(ui)
+			render(ui, true, true)
 		elseif act == "search" then
 			query_mode = true
 			render(ui)
