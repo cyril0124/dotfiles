@@ -31,13 +31,31 @@ type VisibleRow = {
 	id: string,
 	name: string,
 	depth: number,
-	parent_dir: string?,
 	collapsed: boolean?,
 	file_count: number?,
 	added: number,
 	removed: number,
 	file: FileEntry?,
 	scope_files: { FileEntry },
+}
+
+type Match = {
+	file: FileEntry,
+	line: string?,
+	number: number?,
+	first: number?,
+	last: number?,
+	card: number?,
+}
+
+type Search = {
+	kind: "file" | "diff",
+	query: string,
+	editing: boolean,
+	exact: boolean,
+	fuzzy: boolean,
+	matches: { Match },
+	index: number,
 }
 
 type State = {
@@ -49,8 +67,7 @@ type State = {
 	show_tree: boolean,
 	focus: FocusPanel,
 	show_help: boolean,
-	query: string,
-	searching: boolean,
+	search: Search?,
 	files: { FileEntry },
 	rows: { VisibleRow },
 	cursor: number,
@@ -58,7 +75,7 @@ type State = {
 	folded_cards: { [string]: boolean },
 	patches: { [string]: string },
 	patch_lines: { [string]: number },
-	scroll_pct: number,
+	scroll_pct: number?,
 	loading_files: boolean,
 	not_a_repo: boolean,
 	err: string?,
@@ -67,7 +84,7 @@ type State = {
 }
 
 local LIST_ITEM_PREFIX = "main.diff-split.sidebar.files."
-local SEARCH_INPUT_ID = "main.diff-split.sidebar.search"
+local MATCH_LIMIT = 2000
 local LARGE_FILE_LINES = 600
 local LARGE_FILE_BYTES = 49152
 local STREAM_BUDGET_BYTES = 240000
@@ -267,25 +284,21 @@ local function split_segments(path: string): { string }
 	return parts
 end
 
-local function matches_query(path: string, query: string): boolean
-	if query == "" then
-		return true
-	end
-	local lower_path = string.lower(path)
-	local lower_q = string.lower(query)
-	if string.find(lower_path, lower_q, 1, true) ~= nil then
-		return true
+local function match_range(text: string, query: string, fuzzy: boolean): (number?, number?)
+	local first, last = string.find(text, query, 1, true)
+	if first or not fuzzy then
+		return first, last
 	end
 	local pos = 1
-	for i = 1, #lower_q do
-		local ch = string.sub(lower_q, i, i)
-		local found = string.find(lower_path, ch, pos, true)
-		if found == nil then
-			return false
+	for char in string.gmatch(query, utf8.charpattern) do
+		local start, finish = string.find(text, char, pos, true)
+		if not start or not finish then
+			return nil, nil
 		end
-		pos = found + 1
+		first = first or start
+		pos = finish + 1
 	end
-	return true
+	return first, pos - 1
 end
 
 type ChildNode = {
@@ -337,7 +350,7 @@ local function finalize_tree(dir: TreeDir)
 	dir.removed = removed
 end
 
-local function build_visible_rows(files: { FileEntry }, query: string, collapsed: { [string]: boolean }): { VisibleRow }
+local function build_visible_rows(files: { FileEntry }, collapsed: { [string]: boolean }): { VisibleRow }
 	local root: TreeDir = {
 		name = "/",
 		path = "/",
@@ -348,52 +361,44 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 		removed = 0,
 	}
 
-	local matched_count = 0
-	for _, entry in files do
-		if matches_query(entry.path, query) then
-			matched_count += 1
-			local parts = split_segments(entry.path)
-			local node = root
-			local acc = ""
-			for i = 1, #parts - 1 do
-				local seg = parts[i]
-				acc = if acc == "" then seg else acc .. "/" .. seg
-				local child = node.dirs[seg]
-				if child == nil then
-					child = {
-						name = seg,
-						path = acc,
-						dirs = {},
-						files = {},
-						subtree_files = {},
-						added = 0,
-						removed = 0,
-					}
-					node.dirs[seg] = child
-				end
-				node = child
-			end
-			table.insert(node.files, entry)
-		end
-	end
-
-	if matched_count == 0 then
+	if #files == 0 then
 		return {}
+	end
+	for _, entry in files do
+		local parts = split_segments(entry.path)
+		local node = root
+		local acc = ""
+		for i = 1, #parts - 1 do
+			local seg = parts[i]
+			acc = if acc == "" then seg else acc .. "/" .. seg
+			local child = node.dirs[seg]
+			if child == nil then
+				child = {
+					name = seg,
+					path = acc,
+					dirs = {},
+					files = {},
+					subtree_files = {},
+					added = 0,
+					removed = 0,
+				}
+				node.dirs[seg] = child
+			end
+			node = child
+		end
+		table.insert(node.files, entry)
 	end
 
 	finalize_tree(root)
 
 	local rows: { VisibleRow } = {}
-	local force_expand = query ~= ""
-
-	local root_collapsed = (not force_expand) and (collapsed["/"] == true)
+	local root_collapsed = collapsed["/"] == true
 	table.insert(rows, {
 		kind = "root",
 		key = "r1",
 		id = "/",
 		name = "/",
 		depth = 0,
-		parent_dir = nil,
 		collapsed = root_collapsed,
 		file_count = #root.subtree_files,
 		added = root.added,
@@ -402,11 +407,11 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 		scope_files = root.subtree_files,
 	})
 
-	local function walk(dir: TreeDir, depth: number, parent_dir: string)
+	local function walk(dir: TreeDir, depth: number)
 		for _, child in sorted_children(dir) do
 			if child.kind == "dir" and child.dir ~= nil then
 				local sub = child.dir
-				local is_collapsed = (not force_expand) and (collapsed[sub.path] == true)
+				local is_collapsed = collapsed[sub.path] == true
 				local idx = #rows + 1
 				table.insert(rows, {
 					kind = "dir",
@@ -414,7 +419,6 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 					id = sub.path,
 					name = sub.name,
 					depth = depth,
-					parent_dir = parent_dir,
 					collapsed = is_collapsed,
 					file_count = #sub.subtree_files,
 					added = sub.added,
@@ -423,7 +427,7 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 					scope_files = sub.subtree_files,
 				})
 				if not is_collapsed then
-					walk(sub, depth + 1, sub.path)
+					walk(sub, depth + 1)
 				end
 			elseif child.file ~= nil then
 				local f = child.file
@@ -434,7 +438,6 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 					id = f.path,
 					name = child.sort_key,
 					depth = depth,
-					parent_dir = parent_dir,
 					collapsed = nil,
 					file_count = 1,
 					added = f.added or 0,
@@ -447,7 +450,7 @@ local function build_visible_rows(files: { FileEntry }, query: string, collapsed
 	end
 
 	if not root_collapsed then
-		walk(root, 1, "/")
+		walk(root, 1)
 	end
 
 	return rows
@@ -457,22 +460,22 @@ local function patch_key(side: Side, path: string): string
 	return side .. "\0" .. path
 end
 
-local function is_card_folded(state: State, entry: FileEntry, single_file: boolean): boolean
+local function is_card_folded(state: State, entry: FileEntry, single_file: boolean, used_bytes: number): boolean
+	if single_file or entry.binary then
+		return false
+	end
 	local explicit = state.folded_cards[entry.path]
 	if explicit ~= nil then
 		return explicit
 	end
-	if single_file or entry.binary then
-		return false
-	end
 	local key = patch_key(state.side, entry.path)
 	local patch = state.patches[key] or ""
 	local lines = state.patch_lines[key] or 0
-	return lines > LARGE_FILE_LINES or #patch > LARGE_FILE_BYTES
+	return lines > LARGE_FILE_LINES or #patch > LARGE_FILE_BYTES or used_bytes + #patch > STREAM_BUDGET_BYTES
 end
 
 local function reset_diff_scroll(state: State)
-	state.scroll_pct = 0
+	state.scroll_pct = nil
 	scroll_diff(state, state.cx, "start")
 end
 
@@ -486,13 +489,14 @@ local function select_row(state: State, idx: number)
 	state.cursor = clamped
 	local cur = state.rows[clamped]
 	if prev == nil or cur == nil or prev.id ~= cur.id then
+		state.search = nil
 		reset_diff_scroll(state)
 	end
 end
 
 local function rebuild_rows(state: State, keep_row_id: string?)
 	local prev = active_row(state)
-	local rows = build_visible_rows(state.files, state.query, state.collapsed)
+	local rows = build_visible_rows(state.files, state.collapsed)
 	state.rows = rows
 	if #rows == 0 then
 		state.cursor = 0
@@ -530,28 +534,13 @@ local function step_file(state: State, dir: number)
 	end
 end
 
-local function jump_to_parent_dir(state: State, parent_path: string?)
-	if parent_path == nil then
-		return
-	end
-	for i, row in state.rows do
-		if row.id == parent_path then
-			select_row(state, i)
-			return
-		end
-	end
-end
-
-local function toggle_dir(state: State, dir_path: string, force_collapse: boolean?)
-	if state.query ~= "" then
-		return
-	end
-	local next_state = if force_collapse ~= nil then force_collapse else not (state.collapsed[dir_path] == true)
-	state.collapsed[dir_path] = if next_state then true else nil
+local function toggle_dir(state: State, dir_path: string)
+	state.collapsed[dir_path] = if state.collapsed[dir_path] then nil else true
 	rebuild_rows(state, dir_path)
 end
 
-local function load_files(state: State)
+local function load_files(state: State, keep_row_id: string?)
+	state.search = nil
 	state.list_seq += 1
 	local seq = state.list_seq
 	state.loading_files = true
@@ -613,7 +602,7 @@ local function load_files(state: State)
 		end
 		state.loading_files = false
 		state.files = parsed_entries
-		rebuild_rows(state, "/")
+		rebuild_rows(state, keep_row_id or "/")
 		state.cx:render()
 	end
 
@@ -732,7 +721,151 @@ local function pop_utf8_char(text: string): string
 	return string.sub(text, 1, i - 1)
 end
 
+local function find_matches(state: State, search: Search)
+	search.index = 1
+	search.matches = {}
+	local query = if search.exact then search.query else string.lower(search.query)
+	if search.kind == "file" then
+		for _, file in state.files do
+			if match_range(string.lower(file.path), query, true) then
+				table.insert(search.matches, { file = file })
+			end
+		end
+		return
+	end
+
+	local row = active_row(state)
+	if not row or query == "" then
+		return
+	end
+	for card, file in row.scope_files do
+		local patch = state.patches[patch_key(state.side, file.path)] or ""
+		local old, new = 0, 0
+		local in_hunk = false
+		for line in string.gmatch(patch, "[^\n]+") do
+			local prefix = string.sub(line, 1, 1)
+			if prefix == "@" then
+				local a, b = string.match(line, "^@@ %-(%d+)%S* %+(%d+)")
+				old, new = tonumber(a) or 0, tonumber(b) or 0
+				in_hunk = a ~= nil
+			elseif in_hunk and (prefix == " " or prefix == "+" or prefix == "-") then
+				local body = string.sub(line, 2)
+				local first, last = match_range(if search.exact then body else string.lower(body), query, search.fuzzy)
+				if first and last then
+					table.insert(search.matches, {
+						file = file,
+						card = card,
+						line = line,
+						number = if prefix == "-" then old else new,
+						first = first + 1,
+						last = last + 1,
+					})
+					if #search.matches == MATCH_LIMIT then
+						return
+					end
+				end
+				if prefix ~= "+" then
+					old += 1
+				end
+				if prefix ~= "-" then
+					new += 1
+				end
+			end
+		end
+	end
+end
+
+local function reveal_match(state: State, search: Search, delta: number)
+	if #search.matches == 0 then
+		return
+	end
+	search.index = (search.index - 1 + delta) % #search.matches + 1
+	local match = search.matches[search.index]
+	if match.card then
+		state.folded_cards[match.file.path] = false
+		state.cx:frame({ { "reveal", scroll_container_id(state) .. ".f" .. tostring(match.card), "start" } })
+	end
+end
+
+local function pick_file(state: State, file: FileEntry)
+	state.search = nil
+	state.show_tree = true
+	state.focus = "tree"
+	state.collapsed["/"] = nil
+	for parent in state.collapsed do
+		if string.sub(file.path, 1, #parent + 1) == parent .. "/" then
+			state.collapsed[parent] = nil
+		end
+	end
+	rebuild_rows(state, file.path)
+end
+
+local function search_key(state: State, search: Search, key: Key): boolean
+	if key.name == "escape" or ((key.ctrl or key.meta) and key.name == "c") then
+		state.search = nil
+		return true
+	end
+	if not search.editing then
+		local k = key.text or key.name
+		if k == "n" or k == "N" or k == "p" then
+			reveal_match(state, search, if k == "n" then 1 else -1)
+			return true
+		elseif k == "/" then
+			search.editing = true
+			return true
+		end
+		return false
+	end
+	if key.ctrl or key.meta then
+		if key.name == "u" then
+			search.query = ""
+		elseif key.name == "s" and search.kind == "diff" then
+			search.exact = not search.exact
+		elseif key.name == "f" and search.kind == "diff" then
+			search.fuzzy = not search.fuzzy
+		else
+			return false
+		end
+	elseif key.name == "enter" then
+		local match = search.matches[search.index]
+		if match and search.kind == "file" then
+			pick_file(state, match.file)
+		elseif match then
+			search.editing = false
+			reveal_match(state, search, 0)
+		elseif search.query == "" then
+			state.search = nil
+		end
+		return true
+	elseif key.name == "up" or key.name == "down" then
+		reveal_match(state, search, if key.name == "down" then 1 else -1)
+		return true
+	elseif key.name == "backspace" then
+		search.query = pop_utf8_char(search.query)
+	elseif key.text ~= nil then
+		search.query ..= string.gsub(key.text, "[\r\n]", "")
+	else
+		return false
+	end
+	find_matches(state, search)
+	return true
+end
+
 local function build_tree_items(state: State): { Node }
+	local search = state.search
+	if search and search.kind == "file" then
+		local files: { Node } = {}
+		for i, match in search.matches do
+			local icon, tone = status_style(match.file.status)
+			table.insert(files, ui.node("item", {
+				key = "p" .. tostring(i),
+				label = match.file.path,
+				icon = icon,
+				tone = tone,
+			}))
+		end
+		return files
+	end
 	local items: { Node } = {}
 	for _, row in state.rows do
 		local depth_role = "tree-d" .. tostring(math.min(row.depth, 6))
@@ -817,7 +950,7 @@ local function build_diff_stream_cards(state: State, scope_files: { FileEntry })
 		local key = patch_key(state.side, entry.path)
 		local patch = state.patches[key] or ""
 		local lines = state.patch_lines[key] or 0
-		local folded = is_card_folded(state, entry, single_file)
+		local folded = is_card_folded(state, entry, single_file, used_bytes)
 
 		local card_children: { Node }
 		if entry.binary then
@@ -829,17 +962,6 @@ local function build_diff_stream_cards(state: State, scope_files: { FileEntry })
 			card_children = {
 				ui.text({ ui.span(note, "muted") }),
 			}
-		elseif
-			not single_file
-			and used_bytes + #patch > STREAM_BUDGET_BYTES
-			and i > 1
-			and state.folded_cards[entry.path] ~= false
-		then
-			local note = "Deferred for smooth scrolling (" .. tostring(lines) .. " lines) — click header or press z to expand"
-			card_children = {
-				ui.text({ ui.span(note, "muted") }),
-			}
-			folded = true
 		else
 			used_bytes += #patch
 			card_children = {
@@ -861,7 +983,7 @@ local function build_diff_stream_cards(state: State, scope_files: { FileEntry })
 				tone = tone,
 				head = head_spans,
 				meta = meta,
-				collapsible = not single_file,
+				collapsible = not single_file and not entry.binary,
 				collapsed = folded,
 			}, card_children)
 		)
@@ -903,25 +1025,20 @@ local function build_help_layer(): Node
 		}, {
 			ui.node("kv", {
 				items = {
-					help_row({ "j", "k", "up", "down" }, "Move across dirs & files (tree), or scroll line (diff)"),
-					help_row({ "n", "p", "N" }, "Next / previous file (skip folders)"),
-					help_row({ "h", "l", "left", "right" }, "Collapse / expand folder or jump to parent"),
-					help_row({ "enter" }, "Toggle folder, or open file in editor"),
-					help_row({ "g", "G" }, "Top / bottom of active panel"),
-					help_row({ "ctrl+d", "ctrl+u" }, "Scroll diff half page down / up"),
-					help_row({ "J", "K" }, "Scroll diff line down / up"),
-					help_row({ "tab", "H", "L" }, "Switch focus between file tree and diff panel"),
-					help_row({ "e" }, "Toggle file tree sidebar"),
-					help_row({ "t", "/" }, "Filter files"),
-					help_row({ "s" }, "Toggle side-by-side / unified diff"),
-					help_row({ "S" }, "Switch staged / unstaged"),
-					help_row({ "z" }, "Fold / expand large file cards in current view"),
-					help_row({ "w" }, "Toggle line wrap"),
-					help_row({ "y" }, "Copy selected file or folder path"),
-					help_row({ "o" }, "Open file in editor"),
-					help_row({ "r" }, "Refresh git diff"),
-					help_row({ "?", "f1" }, "Toggle this help"),
-					help_row({ "q", "escape" }, "Close help, clear filter, or exit"),
+					help_row({ "j", "k", "↑", "↓" }, "Move in tree or scroll diff"),
+					help_row({ "n", "p", "N" }, "Next / previous file or search hit"),
+					help_row({ "h", "l", "Enter" }, "Collapse / expand / toggle directory"),
+					help_row({ "g", "G" }, "First / last row"),
+					help_row({ "Ctrl+d", "Ctrl+u" }, "Scroll half a page"),
+					help_row({ "J", "K" }, "Scroll diff one line"),
+					help_row({ "Tab", "H", "L" }, "Switch panel / tree / diff"),
+					help_row({ "t" }, "Find file · Enter to jump"),
+					help_row({ "/" }, "Search diff · Ctrl+S case · Ctrl+F fuzzy"),
+					help_row({ "s", "S" }, "Switch layout / staged changes"),
+					help_row({ "e", "w", "z" }, "Toggle tree / wrap / expand next card"),
+					help_row({ "y", "o", "r" }, "Copy path / open file / refresh"),
+					help_row({ "?", "F1" }, "Toggle help"),
+					help_row({ "q", "Esc" }, "Close help, cancel search or quit"),
 				},
 			}),
 		}),
@@ -957,8 +1074,7 @@ tern.block.define("diff-viewer", {
 			show_tree = show_tree,
 			focus = if show_tree then "tree" else "diff",
 			show_help = false,
-			query = "",
-			searching = false,
+			search = nil,
 			files = {},
 			rows = {},
 			cursor = 0,
@@ -966,7 +1082,7 @@ tern.block.define("diff-viewer", {
 			folded_cards = {},
 			patches = {},
 			patch_lines = {},
-			scroll_pct = 0,
+			scroll_pct = nil,
 			loading_files = true,
 			not_a_repo = false,
 			err = nil,
@@ -1005,8 +1121,12 @@ tern.block.define("diff-viewer", {
 		local total_add, total_del = total_stats(state.files)
 		local row = active_row(state)
 		local selected_id = if row ~= nil then LIST_ITEM_PREFIX .. row.key else nil
-		local show_search = state.searching or state.query ~= ""
-		local max_lines = math.max(6, cx.rows - (if show_search then 12 else 10))
+		local search = state.search
+		local picking = search ~= nil and search.kind == "file"
+		if search and picking then
+			selected_id = if #search.matches > 0 then LIST_ITEM_PREFIX .. "p" .. tostring(search.index) else nil
+		end
+		local max_lines = math.max(4, cx.rows - (if picking then 12 else 10))
 		local side_head_role = if state.focus == "tree" then "dv-head-active" else "dv-head"
 		local viewer_head_role = if state.focus == "diff" then "dv-head-active" else "dv-head"
 
@@ -1024,29 +1144,22 @@ tern.block.define("diff-viewer", {
 			}),
 		}
 
-		if show_search then
-			table.insert(
-				sidebar_children,
-				ui.node("input", {
-					key = "search",
-					text = state.query,
-					cursor = #state.query,
-					placeholder = "Filter files…",
-					prompt = { ui.span("/", "muted") },
-				})
-			)
+		if picking and search then
+			table.insert(sidebar_children, ui.node("input", {
+				key = "search",
+				text = search.query,
+				cursor = #search.query,
+				placeholder = "Find file…",
+			}))
 		end
 
-		local empty_label = if state.query ~= ""
-			then "No files match '" .. state.query .. "'"
-			else "No " .. state.side .. " changes"
+		local empty_label = if picking then "No matching files" else "No " .. state.side .. " changes"
 
 		table.insert(
 			sidebar_children,
 			ui.node("list", {
 				key = "files",
 				selected = selected_id,
-				filter = state.query,
 				max = { lines = max_lines },
 				empty = { ui.span(empty_label, "muted") },
 			}, build_tree_items(state))
@@ -1076,10 +1189,8 @@ tern.block.define("diff-viewer", {
 					key = "empty-state",
 					grow = 1,
 					icon = "branch",
-					title = if state.query ~= "" then "No matching files" else "No " .. state.side .. " changes",
-					text = if state.query ~= ""
-						then "Press Esc to clear filter."
-						else "Press S to switch to " .. other_side .. ", or q / Esc to close.",
+					title = "No " .. state.side .. " changes",
+					text = "Press S to switch to " .. other_side .. ", or q / Esc to close.",
 				}),
 			}
 		else
@@ -1115,7 +1226,7 @@ tern.block.define("diff-viewer", {
 				local label = if row.kind == "root" then "/" else row.id .. "/"
 				table.insert(viewer_head_left, ui.span(label, "strong path"))
 				table.insert(viewer_head_left, "  ")
-				table.insert(viewer_head_left, ui.span(tostring(#row.scope_files) .. " files", "muted mono"))
+				table.insert(viewer_head_left, ui.span(tostring(#row.scope_files) .. (if #row.scope_files == 1 then " file" else " files"), "muted mono"))
 				if row.added > 0 then
 					table.insert(viewer_head_right, ui.span("+" .. tostring(row.added), "success mono"))
 				end
@@ -1129,29 +1240,60 @@ tern.block.define("diff-viewer", {
 			if #viewer_head_right > 0 then
 				table.insert(viewer_head_right, "  ")
 			end
-			table.insert(viewer_head_right, ui.span(tostring(state.scroll_pct) .. "%", "muted mono"))
-			table.insert(viewer_head_right, "  ")
+			if state.scroll_pct ~= nil then
+				table.insert(viewer_head_right, ui.span(tostring(state.scroll_pct) .. "%  ", "muted mono"))
+			end
 			table.insert(viewer_head_right, ui.span(state.mode, "dim mono"))
 		else
 			table.insert(viewer_head_left, ui.span(state.repo, "muted path"))
 		end
 
-		local viewer = ui.node("col", { key = "viewer", role = "dv-viewer", grow = 1 }, {
+		local viewer_children: { Node } = {
 			ui.node("row", { key = "viewer-head", role = viewer_head_role, justify = "between", align = "center" }, {
 				ui.node("text", { truncate = "middle", spans = viewer_head_left }),
 				ui.text(viewer_head_right),
 			}),
-			ui.node("scroll", {
-				key = "patch-scroll",
-				grow = 1,
-				gap = "sm",
-				report = true,
-				max = { h = tostring(math.max(8, cx.rows - 10)) .. "lines" },
-			}, stream_children),
-		})
+		}
+		if search and search.kind == "diff" then
+			local count = #search.matches
+			local mode = if search.fuzzy then "Fuzzy" else "Find"
+			if search.exact then
+				mode ..= " Aa"
+			end
+			local status = if search.query ~= "" then "No matches" else ""
+			if count > 0 then
+				status = tostring(search.index) .. "/" .. tostring(count) .. (if count == MATCH_LIMIT then "+" else "")
+			end
+			table.insert(viewer_children, ui.node("input", {
+				key = "find",
+				text = search.query,
+				cursor = #search.query,
+				prompt = { ui.span(mode .. " " .. status .. "  ", "accent strong") },
+				placeholder = "Search diff…",
+			}))
+			local hit = search.matches[search.index]
+			if hit and hit.line and hit.first and hit.last then
+				table.insert(viewer_children, ui.text({
+					ui.span(hit.file.path .. ":" .. tostring(hit.number) .. "  ", "muted path"),
+					ui.span(string.sub(hit.line, 1, hit.first - 1), "mono"),
+					ui.span(string.sub(hit.line, hit.first, hit.last), "strong accent mono"),
+					ui.span(string.sub(hit.line, hit.last + 1), "mono"),
+				}))
+			end
+		end
+		local search_lines = if search and search.kind == "diff" then 3 else 0
+		local stream_lines = math.max(6, math.floor(cx.rows * 0.94) - 10 - search_lines)
+		table.insert(viewer_children, ui.node("scroll", {
+			key = "patch-scroll",
+			grow = 1,
+			gap = "sm",
+			report = true,
+			max = { h = tostring(stream_lines) .. "lines" },
+		}, stream_children))
+		local viewer = ui.node("col", { key = "viewer", role = "dv-viewer", grow = 1 }, viewer_children)
 
 		local content: Node
-		if state.show_tree then
+		if state.show_tree or picking then
 			content = ui.node("split", {
 				key = "diff-split",
 				grow = 1,
@@ -1162,17 +1304,14 @@ tern.block.define("diff-viewer", {
 			content = viewer
 		end
 
-		local dock_text = if state.searching
-			then "Type to filter  Enter apply  Esc clear  ^u reset"
-			elseif state.show_help then "Press ? / F1 / Esc to close help"
-			else "j/k "
-				.. (if state.focus == "diff" then "scroll" else "tree")
-				.. "  n/p file  h/l fold  ^d/^u half-page  Tab panel  e tree  t filter  s "
-				.. state.mode
-				.. "  S side  y copy  o open  ? help  q quit"
-
-		local dock = ui.col({
-			ui.text({ ui.span(dock_text, "muted") }),
+		local dock_text = if state.show_help then "Esc  close help"
+			elseif picking then "↑↓  move   Enter  select   Esc  cancel"
+			elseif search and search.editing then "↑↓  match   Ctrl+S  case   Ctrl+F  fuzzy   Enter  apply   Esc  cancel"
+			elseif search then "n/N  match   /  edit   Esc  clear"
+			else tostring(#state.files) .. (if #state.files == 1 then " file" else " files") .. "   +" .. tostring(total_add) .. "  -" .. tostring(total_del)
+		local dock = ui.node("row", { justify = "between" }, {
+			ui.node("text", { truncate = "end", spans = { ui.span(dock_text, "muted") } }),
+			ui.text({ ui.span("F1 / ?  help", "muted") }),
 		})
 
 		return {
@@ -1183,7 +1322,7 @@ tern.block.define("diff-viewer", {
 	end,
 
 	key = function(state: State, key: Key, cx: BlockCx): boolean?
-		if key.alt or key.meta then
+		if key.alt then
 			return false
 		end
 
@@ -1196,53 +1335,12 @@ tern.block.define("diff-viewer", {
 			return false
 		end
 
-		if state.searching then
-			if key.ctrl then
-				if key.name == "u" then
-					state.query = ""
-					rebuild_rows(state, "/")
-					return true
-				elseif key.name == "c" then
-					state.searching = false
-					cx:frame({ { "focus", tern.json.null } })
-					return true
-				end
-				return false
-			end
-			if key.name == "escape" then
-				if state.query ~= "" then
-					state.query = ""
-					rebuild_rows(state, "/")
-				end
-				state.searching = false
-				cx:frame({ { "focus", tern.json.null } })
-				return true
-			elseif key.name == "enter" then
-				state.searching = false
-				cx:frame({ { "focus", tern.json.null } })
-				return true
-			elseif key.name == "backspace" then
-				state.query = pop_utf8_char(state.query)
-				rebuild_rows(state, nil)
-				return true
-			elseif key.name == "down" then
-				select_row(state, state.cursor + 1)
-				return true
-			elseif key.name == "up" then
-				select_row(state, state.cursor - 1)
-				return true
-			elseif key.text ~= nil and key.text ~= "" then
-				local cleaned = string.gsub(key.text, "[\r\n]", "")
-				if cleaned ~= "" then
-					state.query = state.query .. cleaned
-					rebuild_rows(state, nil)
-					return true
-				end
-			end
-			return false
+		local search = state.search
+		if search and (search_key(state, search, key) or search.editing) then
+			return true
 		end
 
-		if key.ctrl then
+		if key.ctrl or key.meta then
 			if key.name == "d" then
 				scroll_half_page(state, cx, "line-down")
 				return true
@@ -1259,11 +1357,6 @@ tern.block.define("diff-viewer", {
 			cx:exit(0)
 			return true
 		elseif key.name == "escape" then
-			if state.query ~= "" then
-				state.query = ""
-				rebuild_rows(state, "/")
-				return true
-			end
 			state.stopped = true
 			cx:exit(0)
 			return true
@@ -1278,10 +1371,19 @@ tern.block.define("diff-viewer", {
 			state.show_help = true
 			return true
 		elseif k == "t" or k == "/" then
-			state.show_tree = true
-			state.focus = "tree"
-			state.searching = true
-			cx:frame({ { "focus", SEARCH_INPUT_ID } })
+			if active_row(state) then
+				local next_search: Search = {
+					kind = if k == "t" then "file" else "diff",
+					query = "",
+					editing = true,
+					fuzzy = false,
+					exact = false,
+					matches = {},
+					index = 1,
+				}
+				state.search = next_search
+				find_matches(state, next_search)
+			end
 			return true
 		elseif k == "e" then
 			state.show_tree = not state.show_tree
@@ -1336,41 +1438,27 @@ tern.block.define("diff-viewer", {
 			else
 				select_row(state, #state.rows)
 			end
-		elseif key.name == "left" or k == "h" then
-			if state.focus == "tree" then
-				local row = active_row(state)
-				if row ~= nil then
-					if (row.kind == "dir" or row.kind == "root") and not row.collapsed then
-						toggle_dir(state, row.id, true)
-					else
-						jump_to_parent_dir(state, row.parent_dir)
-					end
-				end
-			end
-		elseif key.name == "right" or k == "l" then
-			if state.focus == "tree" then
-				local row = active_row(state)
-				if row ~= nil and (row.kind == "dir" or row.kind == "root") then
-					if row.collapsed then
-						toggle_dir(state, row.id, false)
-					else
-						select_row(state, state.cursor + 1)
-					end
-				end
-			end
-		elseif key.name == "enter" then
+		elseif key.name == "left" or k == "h" or key.name == "right" or k == "l" or key.name == "enter" then
 			local row = active_row(state)
-			if state.focus == "tree" and row ~= nil and (row.kind == "dir" or row.kind == "root") then
-				toggle_dir(state, row.id, nil)
-			else
-				open_current_target(state, cx)
+			if state.focus == "tree" and row and row.kind ~= "file" then
+				local collapse = key.name == "left" or k == "h"
+				if key.name == "enter" or collapse ~= row.collapsed then
+					toggle_dir(state, row.id)
+				end
 			end
 		elseif k == "z" then
 			local row = active_row(state)
-			if row ~= nil then
-				local single = #row.scope_files == 1
-				for _, f in row.scope_files do
-					state.folded_cards[f.path] = not is_card_folded(state, f, single)
+			if row and #row.scope_files > 1 then
+				local used_bytes = 0
+				for i, file in row.scope_files do
+					if is_card_folded(state, file, false, used_bytes) then
+						state.folded_cards[file.path] = false
+						cx:frame({ { "reveal", scroll_container_id(state) .. ".f" .. tostring(i), "start" } })
+						break
+					end
+					if not file.binary then
+						used_bytes += #(state.patches[patch_key(state.side, file.path)] or "")
+					end
 				end
 			end
 		elseif k == "o" then
@@ -1391,7 +1479,8 @@ tern.block.define("diff-viewer", {
 		elseif k == "r" then
 			state.patches = {}
 			state.patch_lines = {}
-			load_files(state)
+			local row = active_row(state)
+			load_files(state, if row then row.id else nil)
 		else
 			return false
 		end
@@ -1405,8 +1494,9 @@ tern.block.define("diff-viewer", {
 			local top = tonumber(ev.value.top) or 0
 			local view_h = if type(ev.value.view) == "table" then tonumber(ev.value.view.h) or 0 else 0
 			local content_h = if type(ev.value.content) == "table" then tonumber(ev.value.content.h) or 0 else 0
-			local max_scroll = math.max(1, content_h - view_h)
-			state.scroll_pct = math.clamp(math.floor((top / max_scroll) * 100 + 0.5), 0, 100)
+			if content_h > 0 and view_h > 0 then
+				state.scroll_pct = math.clamp(math.floor((top + view_h) * 100 / content_h + 0.5), 0, 100)
+			end
 		elseif ev.ev == "toggle" and type(ev.id) == "string" then
 			local order_idx = tonumber(string.match(ev.id, "%.f(%d+)$"))
 			local row = active_row(state)
@@ -1417,6 +1507,14 @@ tern.block.define("diff-viewer", {
 				end
 			end
 		elseif (ev.ev == "select" or ev.ev == "activate") and type(ev.item) == "string" then
+			local search = state.search
+			if search and search.kind == "file" then
+				local i = tonumber(string.match(ev.item, "%.p(%d+)$"))
+				if i and search.matches[i] then
+					pick_file(state, search.matches[i].file)
+				end
+				return
+			end
 			local idx = tonumber(string.match(ev.item, "%.r(%d+)$"))
 			if idx ~= nil then
 				state.focus = "tree"
@@ -1424,7 +1522,7 @@ tern.block.define("diff-viewer", {
 				if row ~= nil then
 					if row.kind == "dir" or row.kind == "root" then
 						if ev.ev == "activate" or idx == state.cursor then
-							toggle_dir(state, row.id, nil)
+							toggle_dir(state, row.id)
 						else
 							select_row(state, idx)
 						end

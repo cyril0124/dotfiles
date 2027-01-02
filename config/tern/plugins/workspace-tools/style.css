@@ -2,24 +2,28 @@
 	padding-top: 40px;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-sidebar'] {
-	padding: 8px 6px 6px 6px;
-	gap: 6px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list-scroll.max {
+	max-height: calc(var(--sf-max-rows) * (var(--sf-lh) - 1px));
 }
 
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-split-body {
+	padding: 0;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-sidebar'],
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-col[data-role='dv-viewer'] {
-	padding: 8px 10px 6px 10px;
-	gap: 6px;
+	padding: 8px 6px 4px;
+	gap: 4px;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head'] {
-	padding: 0 4px 6px 4px;
-	border-bottom: 1px solid var(--l1);
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head'],
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head-active'] {
+	padding: 0 6px 5px;
+	border-bottom: 2px solid var(--l1);
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-row[data-role='dv-head-active'] {
-	padding: 0 4px 6px 4px;
-	border-bottom: 2px solid var(--accent);
+	border-bottom-color: var(--accent);
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-card,
@@ -27,54 +31,65 @@
 	flex-shrink: 0;
 }
 
-.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d0'] {
-	padding-left: 8px;
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-scroll-view > .sf-card {
+	border-radius: 0;
+	box-shadow: none;
+	background: transparent;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card > .sf-card-head {
+	border-radius: 3px;
+	padding: 3px 10px 3px 6px;
+	min-height: calc(var(--sf-lh) + 6px);
+	background-color: var(--fill-2);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card.collapsible > .sf-card-head:hover {
+	background-color: var(--accent-tint);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-card-body {
+	padding: 2px 0 0;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list {
+	--sf-row: calc(var(--sf-lh) + 2px);
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role^='tree-d'] {
+	gap: 5px;
+	padding-left: calc(6px + var(--tree-indent, 0px));
+	padding-right: 5px;
+	background-image: repeating-linear-gradient(to right, transparent 0, transparent 9px, var(--l2) 9px, var(--l2) 10px);
+	background-size: var(--tree-indent, 0px) 100%;
+	background-position: 3px 0;
+	background-repeat: no-repeat;
+}
+
+.sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-list .sf-item.sel {
+	background-color: var(--accent-tint-strong);
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d1'] {
-	padding-left: 22px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 14px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 10px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d2'] {
-	padding-left: 36px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 28px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 20px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d3'] {
-	padding-left: 50px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 42px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 30px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d4'] {
-	padding-left: 64px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 56px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 40px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d5'] {
-	padding-left: 78px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 70px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 50px;
 }
 
 .sf-main[data-surface='plugin.workspace-tools.diff-viewer'] .sf-item[data-role='tree-d6'] {
-	padding-left: 92px;
-	background-image: repeating-linear-gradient(to right, transparent 0, transparent 13px, var(--l2) 13px, var(--l2) 14px);
-	background-size: 84px 100%;
-	background-position: 1px 0;
-	background-repeat: no-repeat;
+	--tree-indent: 60px;
 }
