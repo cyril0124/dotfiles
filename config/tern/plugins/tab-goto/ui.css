@@ -18,7 +18,7 @@
 	max-height: 91%;
 	padding: 8px 10px;
 	border-radius: 16px;
-	background: #22232e;
+	background: #20212b;
 	color: #e8e9f1;
 	border: 1px solid #48495e;
 	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
@@ -38,7 +38,9 @@
 }
 
 .tg-head {
-	padding: 0 8px;
+	padding: 3px 8px 7px;
+	border-bottom: 1px solid #343644;
+	gap: 14px;
 	flex-wrap: wrap;
 }
 
@@ -48,6 +50,7 @@
 }
 
 .tg-counts {
+	flex: 1;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -55,35 +58,32 @@
 }
 
 .tg-working, .tg-active {
-	color: #79dfae;
-}
-
-.tg-active {
-	background: #293c35;
-	padding: 3px 7px;
-	border-radius: 5px;
+	color: #83c9a5;
 }
 
 .tg-waiting {
-	color: #f6c780;
+	color: #ebbc77;
 }
 
-.tg-muted, .tg-meta {
-	color: #a9adc4;
+.tg-muted, .tg-meta, .tg-action {
+	color: #999eb0;
+}
+
+.tg-action {
+	max-width: 38%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+
+.tg-action:hover {
+	color: #e5e7ee;
 }
 
 .tg-search {
-	flex: 1;
+	flex: 2;
 	min-width: 140px;
-	padding: 2px 7px;
-	border-radius: 8px;
-	border: 1px solid #434559;
-	background: #191a23;
-	cursor: text;
-}
-
-.tg-editing {
-	border-color: #c3a6ff;
+	border-bottom: 1px solid #bda3ef;
 }
 
 .tg-input {
@@ -115,15 +115,12 @@
 }
 
 .tg-row-group {
-	color: #c3a6ff;
-	font-weight: 600;
-	margin-top: 1px;
+	color: #a1a5b8;
+	margin-top: 3px;
 }
 
-.tg-line {
-	flex: 1;
-	height: 1px;
-	background: #414253;
+.tg-row-group .tg-muted {
+	margin-right: auto;
 }
 
 .tg-row-tab {
@@ -136,26 +133,16 @@
 	color: #f4edff;
 }
 
-.tg-key, .tg-spacer {
-	min-width: 27px;
-	flex-shrink: 0;
-}
-
 .tg-key {
-	padding: 0 5px;
-	border-radius: 5px;
-	border: 1px solid #48495e;
-	background: #2e303e;
+	width: 20px;
+	flex-shrink: 0;
 	font-family: var(--mono, monospace);
-	font-size: 12px;
-	color: #bbc0d6;
+	color: #969bb0;
 	text-align: center;
 }
 
 .tg-row-sel .tg-key {
-	background: #cfb3ff;
-	border-color: #cfb3ff;
-	color: #2a203a;
+	color: #d9bfff;
 	font-weight: 700;
 }
 
@@ -166,19 +153,11 @@
 }
 
 .tg-mark.tg-mark-last {
-	color: #f6c780;
+	color: #a19ab0;
 }
 
 .tg-folder {
 	width: 14px;
-}
-
-.tg-icon {
-	width: 19px;
-	height: 19px;
-	color: #8dbdff;
-	font-family: var(--mono, monospace);
-	text-align: center;
 }
 
 .tg-label, .tg-group-name {
@@ -201,22 +180,19 @@
 }
 
 .tg-status {
-	width: 88px;
+	width: 58px;
+	text-align: right;
 }
 
 .tg-meta {
-	width: 74px;
+	width: 44px;
+	text-align: right;
 }
 
 .tg-empty {
 	padding: 18px 10px;
 	text-align: center;
 	color: #a9adc4;
-}
-
-.tg-agent {
-	color: #cfb3ff;
-	font-size: 15px;
 }
 
 .tg-foot, .tg-hint {
@@ -237,7 +213,7 @@
 
 .tg-hint .tg-key {
 	font-size: 11px;
-	min-width: 22px;
+	width: auto;
 	color: #d6c1fa;
 }
 
